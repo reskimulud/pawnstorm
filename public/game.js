@@ -149,6 +149,13 @@ $("copy").onclick = async () => {
   try { await navigator.clipboard.writeText(url); flash("Copied: " + url); }
   catch (e) { flash(url); }
 };
+$("pgn").onclick = async () => {
+  const text = (S && S.pgn) || "";
+  try {
+    await navigator.clipboard.writeText(text);
+    flash(text ? "PGN copied." : "No moves yet.");
+  } catch (e) { flash(text || "No moves yet."); }
+};
 
 /* Boot: open the game named in ?g=, or create one. */
 (async function boot() {

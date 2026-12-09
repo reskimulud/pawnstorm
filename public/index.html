@@ -34,6 +34,7 @@ button{cursor:pointer}button:hover{border-color:var(--sel)}
 .agent{color:var(--mute);font-size:.8rem}
 #moves{margin:0;padding:0;list-style:none;max-height:150px;overflow:auto;font-size:.9rem}
 #gid{font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--mute);word-break:break-all;display:block;margin-bottom:8px}
+#pgn{margin-top:8px}
 .row{display:flex;gap:8px}
 </style>
 </head>
@@ -54,7 +55,7 @@ button{cursor:pointer}button:hover{border-color:var(--sel)}
     <div class="agent" id="ab"></div>
     <div class="row"><button id="new">New game</button><button id="res">Resign</button></div>
   </div>
-  <div class="card"><h2>Moves</h2><ol id="moves"></ol></div>
+  <div class="card"><h2>Moves</h2><ol id="moves"></ol><button id="pgn">Copy PGN</button></div>
   <div class="card">
     <h2>Play with an AI</h2>
     <code id="gid"></code>
