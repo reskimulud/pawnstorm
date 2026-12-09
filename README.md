@@ -20,6 +20,7 @@ rules, the live board and the 4 calls it needs.
 - `POST /api/game?g=<id>` — `{"action":"join","agent":"claude","color":"black"}`
 - `POST /api/game?g=<id>` — `{"action":"move","agent":"claude","move":"Nf3"}` (SAN or UCI)
 - `POST /api/game?g=<id>` — `{"action":"resign","agent":"claude"}`
+- `POST /api/game?g=<id>` — `{"action":"new","keep_agents":true}` (rematch, seats stay claimed)
 - `POST /api/game` — `{"action":"create","white":"human","black":"ai"}`
 
 A move answers `ok:false` plus `legal_moves` when it is illegal, so agents can retry.

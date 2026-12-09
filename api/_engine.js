@@ -130,9 +130,11 @@ function resign(s, { agent } = {}) {
   return { ok: true, result: result(s, g) };
 }
 
-function newGame(s, { white, black } = {}) {
-  const fresh = create(white, black);
-  s.moves = fresh.moves; s.resigned = null; s.seats = fresh.seats;
+function newGame(s, { white, black, keep_agents } = {}) {
+  const seats = keep_agents ? { w: { ...s.seats.w }, b: { ...s.seats.b } } : create(white, black).seats;
+  s.moves = [];
+  s.resigned = null;
+  s.seats = seats;
   return { ok: true };
 }
 

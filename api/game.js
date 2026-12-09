@@ -149,7 +149,7 @@ module.exports = async (req, res) => {
     else if (action === "new") out = E.newGame(s, body);
 
     if (out.ok) await store.set(id, s);
-    if (out.ok && (action === "move" || action === "join")) await notifyTurn(id, s, url);
+    if (out.ok && (action === "move" || action === "join" || action === "new")) await notifyTurn(id, s, url);
     return json(res, 200, { ...out, id, ...E.view(s, { agent: body.agent, url }) });
   } catch (e) {
     return json(res, 500, { ok: false, error: String((e && e.message) || e) });

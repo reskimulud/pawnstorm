@@ -75,11 +75,11 @@ const TOOLS = {
     },
   },
   new_game: {
-    description: "Reset the game and set each seat to human or ai.",
-    inputSchema: { type: "object", properties: { game, white: seat, black: seat }, required: ["game"] },
-    async run({ game, white, black }, ctx) {
+    description: "Reset the board. keep_agents:true lets the same agents keep their seats (rematch).",
+    inputSchema: { type: "object", properties: { game, white: seat, black: seat, keep_agents: { type: "boolean" } }, required: ["game"] },
+    async run({ game, white, black, keep_agents }, ctx) {
       const s = await load(game);
-      E.newGame(s, { white, black });
+      E.newGame(s, { white, black, keep_agents });
       await store.set(game, s);
       return { ok: true, id: game, ...E.view(s, { url: ctx.url(game) }) };
     },

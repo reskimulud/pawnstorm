@@ -175,6 +175,7 @@ function setSeats(white, black) { return post({ action: "new", white, black }); 
 $("sw").onchange = (e) => setSeats(e.target.value, S ? S.seats.b.type : "ai");
 $("sb").onchange = (e) => setSeats(S ? S.seats.w.type : "human", e.target.value);
 $("new").onclick = () => setSeats(S ? S.seats.w.type : "human", S ? S.seats.b.type : "ai");
+$("rematch").onclick = () => post({ action: "new", keep_agents: true });
 $("res").onclick = () => post({ action: "resign", agent: "human" });
 $("copy").onclick = async () => {
   const url = `${location.origin}/api/game?g=${GID}&format=agent`;
