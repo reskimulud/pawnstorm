@@ -4,7 +4,7 @@ const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const $ = (id) => document.getElementById(id);
 
 let GID = new URLSearchParams(location.search).get("g");
-let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0;
+let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0, promo = null;
 
 function flash(text) {
   flashText = text;
@@ -96,6 +96,7 @@ function render() {
   }));
 
   $("status").textContent = flashText || status();
+  $("promo").hidden = !promo;
   $("sw").value = S ? S.seats.w.type : "human";
   $("sb").value = S ? S.seats.b.type : "ai";
   $("aw").textContent = S && S.seats.w.agent ? "Agent: " + S.seats.w.agent + (S.seats.w.webhook ? " 🔔" : "") : S && S.seats.w.type === "ai" ? "Open seat, waiting for an agent" : "";
@@ -129,10 +130,12 @@ function step(sq, df, dr) {
 
 function click(sq) {
   focusSq = sq;
+  promo = null;
   if (!S || S.game_over || S.seats[S.turn].type !== "human") return;
   if (selected && selected !== sq) {
-    const m = S.legal_moves.find((x) => x.uci.startsWith(selected + sq));
-    if (m) return post({ action: "move", agent: "human", move: m.uci });
+    const moves = S.legal_moves.filter((x) => x.uci.startsWith(selected + sq));
+    if (moves.length > 1) { promo = { from: selected, to: sq }; return render(); }
+    if (moves.length === 1) return post({ action: "move", agent: "human", move: moves[0].uci });
   }
   selected = S.legal_moves.some((m) => m.uci.startsWith(sq)) ? sq : null;
   render();
@@ -185,6 +188,15 @@ $("pgn").onclick = async () => {
     flash(text ? "PGN copied." : "No moves yet.");
   } catch (e) { flash(text || "No moves yet."); }
 };
+
+document.querySelectorAll("#promo button").forEach((b) => {
+  b.onclick = () => {
+    if (!promo) return;
+    const move = promo.from + promo.to + b.dataset.p;
+    promo = null;
+    post({ action: "move", agent: "human", move });
+  };
+});
 
 /* Boot: open the game named in ?g=, or create one. Then long-poll for changes. */
 (async function boot() {

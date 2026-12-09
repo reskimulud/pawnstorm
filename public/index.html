@@ -55,6 +55,15 @@ button{cursor:pointer}button:hover{border-color:var(--sel)}
     <div class="agent" id="ab"></div>
     <div class="row"><button id="new">New game</button><button id="res">Resign</button></div>
   </div>
+  <div class="card" id="promo" hidden>
+    <h2>Promote to</h2>
+    <div class="row">
+      <button data-p="q">♛ Queen</button>
+      <button data-p="r">♜ Rook</button>
+      <button data-p="b">♝ Bishop</button>
+      <button data-p="n">♞ Knight</button>
+    </div>
+  </div>
   <div class="card"><h2>Moves</h2><ol id="moves"></ol><button id="pgn">Copy PGN</button></div>
   <div class="card">
     <h2>Play with an AI</h2>
