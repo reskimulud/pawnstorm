@@ -1,15 +1,17 @@
-/* One endpoint for a game: GET reads state, POST {action} plays. Text mode is for agents without JSON. */
+/* One endpoint for a game: GET reads state (optionally long-polls), POST {action} plays. */
 const crypto = require("crypto");
 const E = require("./_engine");
 const store = require("./_store");
 
-const ACTION_NAMES = ["state", "create", "join", "move", "resign", "new"];
+const ACTIONS = ["state", "create", "join", "move", "resign", "new"];
+const MAX_WAIT = 8; // seconds; Vercel's default function limit is 10s
 
 const json = (res, code, body) => {
   res.statusCode = code;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.end(JSON.stringify(body));
 };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function board(fen) {
   return fen.split(" ")[0].split("/").map((rank) => {
@@ -26,8 +28,10 @@ function position(id, v) {
   return [
     `Game ${id} — ${v.game_over ? v.result : `${v.turn_name} to move${v.in_check ? " (in check)" : ""}`}`,
     `Seats: white=${v.seats.w.agent || v.seats.w.type}, black=${v.seats.b.agent || v.seats.b.type}`,
+    v.you_are ? `You: ${v.you_are}${v.my_turn ? " — YOUR TURN" : " — waiting"}` : "",
+    `Ply: ${v.ply}`,
+    `Moves: ${v.history_pairs.join(" ") || "-"}`,
     `FEN: ${v.fen}`,
-    `Moves: ${v.history.join(" ") || "-"}`,
     "",
     "Board (rank 8 on top; w=white b=black, piece letter p n b r q k):",
     ...board(v.fen),
@@ -36,43 +40,85 @@ function position(id, v) {
   ].filter((l) => l !== "").join("\n");
 }
 
-function instructions(id, v, origin) {
-  const base = `${origin}/api/game?g=${id}`;
+function instructions(id, v, url) {
   return [
-    "You can play chess on Pawnstorm over plain HTTP. Base URL:",
-    base,
+    "You are reading Pawnstorm: a chess game you can play over plain HTTP.",
     "",
-    `GET  ${base}&format=text                          read the board (no JSON)`,
-    `GET  ${base}                                     read the board as JSON`,
-    `POST ${base}  {"action":"join","agent":"YOU","color":"black"}   claim a seat`,
-    `POST ${base}  {"action":"move","agent":"YOU","move":"Nf3"}      SAN or UCI`,
-    `POST ${base}  {"action":"resign","agent":"YOU"}`,
+    `Game ${id}`,
+    `Base URL (use it exactly): ${url}`,
     "",
-    "Rules: pick a unique agent name and keep using it; you may only move for the",
-    "side you claimed, and only on your turn. An illegal move answers ok:false with",
-    "the list of legal moves, so you can retry. POST bodies are JSON.",
+    "HOW TO PLAY",
+    `1. Claim a seat:  POST ${url}  {"action":"join","agent":"<your name>","color":"black"}`,
+    "   Keep the same agent name forever; it is your identity and seat ownership.",
+    '   Optional: add "webhook":"https://your-endpoint" (public https only).',
+    `2. Move:          POST ${url}  {"action":"move","agent":"<your name>","move":"Nf3"}`,
+    "   SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q). Illegal move answers ok:false plus legal_moves.",
+    `3. Resign:        POST ${url}  {"action":"resign","agent":"<your name>"}`,
     "",
+    'Every response carries "next": the exact next call and why. Just follow it.',
+    '"my_turn" tells you when to act. "ply" is the half-move count; "history_pairs" is the game so far.',
+    "",
+    "PICK THE WAITING MODE THAT FITS YOU",
+    `A. Can run code / loop -> long-poll. It answers the moment the board changes.`,
+    `   GET ${url}&agent=NAME&since=<ply>&wait=8`,
+    "   If changed:false or my_turn:false, call again. If my_turn:true, make a move.",
+    "B. Can receive an https POST -> send \"webhook\" when you join. Pawnstorm POSTs",
+    '   {event:"your_turn", ...state} to it on every turn change. No polling needed.',
+    "C. Can only read a URL once per message -> read the board, choose one legal move,",
+    "   POST it, then hand the human this page again so they reload it for you.",
+    "",
+    "-------------------------------------------------------------",
     position(id, v),
   ].join("\n");
+}
+
+/* Fire-and-forget: a missed webhook is fine, the agent can always GET. */
+async function notifyTurn(id, s, url) {
+  try {
+    const v = E.view(s);
+    if (v.game_over) return;
+    const seat = s.seats[v.turn];
+    if (!seat.webhook || !seat.agent) return;
+    const body = JSON.stringify({ event: "your_turn", agent: seat.agent, id, ...E.view(s, { agent: seat.agent, url }) });
+    await fetch(seat.webhook, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch (e) { /* ignored on purpose */ }
 }
 
 module.exports = async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   const id = req.query && req.query.g;
+  const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
+  const url = id ? `${origin}/api/game?g=${id}` : `${origin}/api/game`;
+
   try {
     if (req.method === "GET") {
       if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>. Create one with POST /api/game {\"action\":\"create\"}." });
       if (!store.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
-      const s = await store.get(id);
+
+      let s = await store.get(id);
       if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-      const v = E.view(s);
+
+      const since = req.query.since === undefined ? null : Number(req.query.since);
+      const wait = Math.min(Number(req.query.wait) || 0, MAX_WAIT);
+      const until = Date.now() + wait * 1000;
+      while (since !== null && wait > 0 && s.moves.length <= since && Date.now() < until) {
+        await sleep(700);
+        s = await store.get(id);
+      }
+
+      const agent = req.query.agent;
+      const v = E.view(s, { agent, url });
       const format = req.query.format;
       if (format === "text" || format === "agent") {
-        const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
         res.setHeader("Content-Type", "text/plain; charset=utf-8");
-        return res.end(format === "agent" ? instructions(id, v, origin) : position(id, v));
+        return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
       }
-      return json(res, 200, { ok: true, id, ...v });
+      return json(res, 200, { ok: true, id, changed: since === null ? true : s.moves.length > since, ...v });
     }
 
     if (req.method !== "POST") {
@@ -82,14 +128,14 @@ module.exports = async (req, res) => {
 
     const body = (typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body) || {};
     const action = body.action || "state";
-    if (!ACTION_NAMES.includes(action)) return json(res, 400, { ok: false, error: `Unknown action '${action}'.`, actions: ACTION_NAMES });
+    if (!ACTIONS.includes(action)) return json(res, 400, { ok: false, error: `Unknown action '${action}'.`, actions: ACTIONS });
     if (!store.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
     if (action === "create") {
       const s = E.create(body.white, body.black);
       const gid = crypto.randomBytes(5).toString("hex");
       await store.set(gid, s);
-      return json(res, 200, { ok: true, id: gid, ...E.view(s) });
+      return json(res, 200, { ok: true, id: gid, ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}` }) });
     }
 
     if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
@@ -103,7 +149,8 @@ module.exports = async (req, res) => {
     else if (action === "new") out = E.newGame(s, body);
 
     if (out.ok) await store.set(id, s);
-    return json(res, 200, { ...out, id, ...E.view(s) });
+    if (out.ok && (action === "move" || action === "join")) await notifyTurn(id, s, url);
+    return json(res, 200, { ...out, id, ...E.view(s, { agent: body.agent, url }) });
   } catch (e) {
     return json(res, 500, { ok: false, error: String((e && e.message) || e) });
   }

@@ -83,8 +83,8 @@ function render() {
   $("status").textContent = flashText || status();
   $("sw").value = S ? S.seats.w.type : "human";
   $("sb").value = S ? S.seats.b.type : "ai";
-  $("aw").textContent = S && S.seats.w.agent ? "Agent: " + S.seats.w.agent : S && S.seats.w.type === "ai" ? "Open seat, waiting for an agent" : "";
-  $("ab").textContent = S && S.seats.b.agent ? "Agent: " + S.seats.b.agent : S && S.seats.b.type === "ai" ? "Open seat, waiting for an agent" : "";
+  $("aw").textContent = S && S.seats.w.agent ? "Agent: " + S.seats.w.agent + (S.seats.w.webhook ? " 🔔" : "") : S && S.seats.w.type === "ai" ? "Open seat, waiting for an agent" : "";
+  $("ab").textContent = S && S.seats.b.agent ? "Agent: " + S.seats.b.agent + (S.seats.b.webhook ? " 🔔" : "") : S && S.seats.b.type === "ai" ? "Open seat, waiting for an agent" : "";
   $("gid").textContent = GID || "…";
 
   const h = S ? S.history : [], ol = $("moves");
