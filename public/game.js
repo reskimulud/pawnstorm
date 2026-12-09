@@ -75,6 +75,8 @@ function render() {
     d.dataset.sq = name; d.tabIndex = 0; d.setAttribute("role", "gridcell");
     d.setAttribute("aria-label", name + (p ? " " + NAME[p.color] + " " + p.type : ""));
     if (p) { const s = document.createElement("span"); s.className = p.color; s.textContent = GLYPH[p.type] + "\uFE0E"; d.append(s); }
+    if (r === 7) { const l = document.createElement("span"); l.className = "lbl file"; l.textContent = "abcdefgh"[f]; d.append(l); }
+    if (f === 0) { const l = document.createElement("span"); l.className = "lbl rank"; l.textContent = 8 - r; d.append(l); }
     d.onclick = () => click(name);
     d.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); click(name); } };
     board.append(d);
