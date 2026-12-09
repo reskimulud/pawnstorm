@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Chess Table · WebMCP</title>
+<title>Pawnstorm · human vs AI chess</title>
 <style>
 :root{--bg:#1b2430;--panel:#243142;--ink:#ebe6d8;--mute:#9aa7b5;--light:#e6dcc3;--dark:#5d7d8f;--sel:#e0b84c;--wp:#fbf8ef;--bp:#10161d}
 *{box-sizing:border-box}
@@ -30,16 +30,16 @@ label{display:flex;justify-content:space-between;align-items:center;gap:8px;marg
 select,button{font:inherit;background:var(--bg);color:var(--ink);border:1px solid var(--mute);border-radius:4px;padding:4px 8px}
 button{cursor:pointer}button:hover{border-color:var(--sel)}
 .agent{color:var(--mute);font-size:.8rem}
-#moves,#log{margin:0;padding:0;list-style:none;max-height:150px;overflow:auto;font-size:.9rem}
-#log li{color:var(--mute)}
+#moves{margin:0;padding:0;list-style:none;max-height:150px;overflow:auto;font-size:.9rem}
+#gid{font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--mute);word-break:break-all;display:block;margin-bottom:8px}
 .row{display:flex;gap:8px}
 </style>
 </head>
 <body>
 <main>
 <section>
-  <h1>Chess Table</h1>
-  <p class="sub">Humans and AI agents share the same board and controls. <span id="mcp"></span></p>
+  <h1>Pawnstorm</h1>
+  <p class="sub">Click to move. The board lives on the server, so an AI anywhere can play over HTTP. <span id="mcp"></span></p>
   <div id="board" role="grid" aria-label="Chess board"></div>
 </section>
 <aside>
@@ -53,10 +53,13 @@ button{cursor:pointer}button:hover{border-color:var(--sel)}
     <div class="row"><button id="new">New game</button><button id="res">Resign</button></div>
   </div>
   <div class="card"><h2>Moves</h2><ol id="moves"></ol></div>
-  <div class="card"><h2>Activity</h2><ul id="log"></ul></div>
+  <div class="card">
+    <h2>Play with an AI</h2>
+    <code id="gid"></code>
+    <button id="copy">Copy AI link</button>
+  </div>
 </aside>
 </main>
-<script src="chess.js"></script>
 <script src="game.js"></script>
 </body>
 </html>
