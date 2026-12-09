@@ -4,7 +4,7 @@ const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const $ = (id) => document.getElementById(id);
 
 let GID = new URLSearchParams(location.search).get("g");
-let S = null, selected = null, busy = false, flashText = "";
+let S = null, selected = null, busy = false, flashText = "", focusSq = "e2";
 
 function flash(text) {
   flashText = text;
@@ -72,13 +72,19 @@ function render() {
     const d = document.createElement("div");
     d.className = "sq " + ((r + f) % 2 ? "d" : "l") + (selected === name ? " sel" : "") +
       (targets.includes(name) ? " tgt" : "") + (last.from === name || last.to === name ? " last" : "");
-    d.dataset.sq = name; d.tabIndex = 0; d.setAttribute("role", "gridcell");
+    d.dataset.sq = name; d.tabIndex = name === focusSq ? 0 : -1; d.setAttribute("role", "gridcell");
     d.setAttribute("aria-label", name + (p ? " " + NAME[p.color] + " " + p.type : ""));
     if (p) { const s = document.createElement("span"); s.className = p.color; s.textContent = GLYPH[p.type] + "\uFE0E"; d.append(s); }
     if (r === 7) { const l = document.createElement("span"); l.className = "lbl file"; l.textContent = "abcdefgh"[f]; d.append(l); }
     if (f === 0) { const l = document.createElement("span"); l.className = "lbl rank"; l.textContent = 8 - r; d.append(l); }
     d.onclick = () => click(name);
-    d.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); click(name); } };
+    d.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); return click(name); }
+      const delta = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+      if (!delta) return;
+      e.preventDefault();
+      step(name, delta[0], delta[1]);
+    };
     board.append(d);
   }));
 
@@ -99,7 +105,23 @@ function render() {
   ol.scrollTop = ol.scrollHeight;
 }
 
+const FILES = "abcdefgh";
+
+function focusSquare(sq) {
+  focusSq = sq;
+  render();
+  const el = document.querySelector(`[data-sq="${sq}"]`);
+  if (el) el.focus();
+}
+
+function step(sq, df, dr) {
+  const f = FILES.indexOf(sq[0]) + df, r = Number(sq[1]) + dr;
+  if (f < 0 || f > 7 || r < 1 || r > 8) return;
+  focusSquare(FILES[f] + r);
+}
+
 function click(sq) {
+  focusSq = sq;
   if (!S || S.game_over || S.seats[S.turn].type !== "human") return;
   if (selected && selected !== sq) {
     const m = S.legal_moves.find((x) => x.uci.startsWith(selected + sq));
