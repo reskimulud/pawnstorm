@@ -38,7 +38,7 @@ function next(v, s, agent, url) {
   if (!v.my_turn) {
     return s.seats[v.you_play].webhook
       ? { call: q, why: "Not your turn. Your webhook is registered, so wait for its POST instead of polling." }
-      : { call: `${q}&since=${v.ply}&wait=8`, why: "Not your turn. Long-poll: answers as soon as the board changes (or changed:false)." };
+      : { call: `${q}&since=${v.ply}&wait=6`, why: "Not your turn. Long-poll: answers as soon as the board changes (or changed:false)." };
   }
   return { call: q, why: `Your turn. POST {"action":"move","agent":"${agent}","move":"<SAN or UCI>"} to this URL.` };
 }

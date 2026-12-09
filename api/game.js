@@ -4,7 +4,7 @@ const E = require("./_engine");
 const store = require("./_store");
 
 const ACTIONS = ["state", "create", "join", "move", "resign", "new"];
-const MAX_WAIT = 8; // seconds; Vercel's default function limit is 10s
+const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 
 const json = (res, code, body) => {
   res.statusCode = code;
@@ -60,7 +60,7 @@ function instructions(id, v, url) {
     "",
     "PICK THE WAITING MODE THAT FITS YOU",
     `A. Can run code / loop -> long-poll. It answers the moment the board changes.`,
-    `   GET ${url}&agent=NAME&since=<ply>&wait=8`,
+    `   GET ${url}&agent=NAME&since=<ply>&wait=6`,
     "   If changed:false or my_turn:false, call again. If my_turn:true, make a move.",
     "B. Can receive an https POST -> send \"webhook\" when you join. Pawnstorm POSTs",
     '   {event:"your_turn", ...state} to it on every turn change. No polling needed.',
