@@ -4,7 +4,7 @@ const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const $ = (id) => document.getElementById(id);
 
 let GID = new URLSearchParams(location.search).get("g");
-let S = null, selected = null, busy = false, flashText = "", focusSq = "e2";
+let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0;
 
 function flash(text) {
   flashText = text;
@@ -27,18 +27,25 @@ async function post(body) {
     });
     const out = await r.json();
     if (body.action === "create" && out.id) { GID = out.id; history.replaceState(null, "", "?g=" + GID); }
+    if (out.fen) version++;
     return show(out);
   } catch (e) {
     return show({ error: "Server unreachable: " + e.message });
   } finally { busy = false; }
 }
 
+/* Cheap fingerprint: rerender only when the game actually moved or seats changed. */
+const sig = (s) => s && [s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.b.type, s.seats.b.agent].join("|");
+
 async function pull() {
-  if (!GID) return;
+  if (!GID || busy) return;
+  const v = version;
   try {
-    const out = await (await fetch("/api/game?g=" + GID)).json();
-    if (out.fen) { S = out; render(); } else if (out.error) flash(out.error);
-  } catch (e) { /* offline: keep the last board */ }
+    const out = await (await fetch(`/api/game?g=${GID}&since=${S ? S.ply : 0}&wait=6`)).json();
+    if (v !== version) return; // a POST landed while we were waiting; its response is newer
+    if (out.fen) { if (sig(out) !== sig(S)) { S = out; render(); } }
+    else if (out.error) flash(out.error);
+  } catch (e) { await new Promise((r) => setTimeout(r, 3000)); }
 }
 
 /* FEN -> 8x8, rank 8 first. */
@@ -179,12 +186,14 @@ $("pgn").onclick = async () => {
   } catch (e) { flash(text || "No moves yet."); }
 };
 
-/* Boot: open the game named in ?g=, or create one. */
+/* Boot: open the game named in ?g=, or create one. Then long-poll for changes. */
 (async function boot() {
   if (GID) await pull();
   else show(await post({ action: "create", white: "human", black: "ai" }));
   render();
-  setInterval(() => { if (!document.hidden) pull(); }, 3000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) pull(); });
   $("mcp").textContent = registerWebMCP() ? "WebMCP tools are live." : "Tools are on the HTTP API; WebMCP is not detected here.";
+  for (;;) {
+    if (document.hidden) await new Promise((r) => setTimeout(r, 1500));
+    else await pull();
+  }
 })();
