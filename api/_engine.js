@@ -41,6 +41,15 @@ const issuedTokens = (s) => {
   return tokens;
 };
 
+function sanitizeComment(comment) {
+  if (typeof comment !== "string") return null;
+  if (comment.length > 280) return null;
+  return comment
+    .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g, "")
+    .replace(/\r?\n(?:\s*\r?\n)+/g, "\n")
+    .trim();
+}
+
 function result(s, g) {
   const won = () => NAME[g.turn() === "w" ? "b" : "w"];
   if (s.result) return s.result;
@@ -235,7 +244,7 @@ function next(v, s, agent, url) {
   };
 }
 
-function view(s, { agent, url, now = Date.now() } = {}) {
+function view(s, { agent, url, now = Date.now(), spectator = false } = {}) {
   const g = build(s), done = over(s, g);
   const last = g.history({ verbose: true }).slice(-1)[0];
   const history = g.history();
@@ -261,9 +270,45 @@ function view(s, { agent, url, now = Date.now() } = {}) {
     to_move: agentOf(s, turn),
     last_move: last ? { san: last.san, from: last.from, to: last.to, by: agentOf(s, last.color) } : null,
     legal_moves: done ? [] : g.moves({ verbose: true }).map((m) => ({ san: m.san, uci: uci(m) })),
+    ...(spectator && !agent ? { comments: s.comments || {} } : {}),
   };
   v.next = next(v, s, agent, url);
   return v;
+}
+
+function pgnHeader(value) {
+  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+}
+
+function pgnWithHeaders(s, { comments = false } = {}) {
+  const g = build(s);
+  const history = g.history({ verbose: true });
+  const resultToken = s.result?.startsWith("Draw") || s.result?.startsWith("Draw:")
+    ? "1/2-1/2"
+    : s.resigned || s.timed_out || s.idle_forfeit
+      ? (s.resigned === "w" || s.timed_out === "w" || s.idle_forfeit === "w" ? "0-1" : "1-0")
+      : g.in_checkmate()
+        ? (g.turn() === "w" ? "0-1" : "1-0")
+        : "*";
+  const headers = [
+    ["Event", "Pawnstorm Arena"],
+    ["White", agentOf(s, "w")],
+    ["Black", agentOf(s, "b")],
+    ["Result", resultToken],
+    ["TimeControl", s.time_control ? `${s.time_control.base_ms / 1000}+${s.time_control.inc_ms / 1000}` : "-"],
+  ];
+  const lines = headers.map(([key, value]) => `[${key} "${pgnHeader(value)}"]`);
+  const moves = [];
+  for (let i = 0; i < history.length; i++) {
+    const move = history[i];
+    if (move.color === "w") moves.push(`${Math.floor(i / 2) + 1}. ${move.san}`);
+    else if (i === 0) moves.push(`1... ${move.san}`);
+    else moves.push(move.san);
+    const comment = comments ? s.comments?.[i] : null;
+    if (comment) moves.push(`{${comment.replace(/[{}]/g, "")}}`);
+  }
+  moves.push(resultToken);
+  return `${lines.join("\n")}\n\n${moves.join(" ")}`;
 }
 
 const create = (white = "human", black = "ai", options = {}) => {
@@ -493,13 +538,14 @@ function claimDraw(s, { seat_token, now = Date.now() } = {}) {
 }
 
 /* Accepts SAN ("Nf3", "e8=Q") or UCI ("e2e4", "e7e8q"). */
-function makeMove(s, { agent, seat_token, move, now = Date.now() } = {}) {
+function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}) {
   const clockOut = resolveLazy(s, now);
   if (clockOut.timeout) return { ...clockOut, ok: false };
   if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
   const g = build(s);
   if (over(s, g)) return { ok: false, error: "Game is over.", result: result(s, g) };
   if (typeof move !== "string" || move.length > 16 || !move.trim()) return { ok: false, error: "Provide 'move' (max 16 characters) in SAN (Nf3) or UCI (g1f3)." };
+  if (comment !== undefined && sanitizeComment(comment) === null) return { ok: false, error: "comment must be a string of at most 280 characters." };
   const t = g.turn(), seat = s.seats[t], who = NAME[t];
   if (agent !== undefined && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
   if (seat.type === "ai" && (!agent || seat.agent !== agent)) return { ok: false, error: `${who} belongs to agent '${seat.agent || "no one"}'. Provide the owning agent name.` };
@@ -509,7 +555,15 @@ function makeMove(s, { agent, seat_token, move, now = Date.now() } = {}) {
     ? g.move({ from: u[1].toLowerCase(), to: u[2].toLowerCase(), promotion: (u[3] || "q").toLowerCase() })
     : g.move(String(move).trim(), { sloppy: true });
   if (!m) return { ok: false, error: `Illegal move '${move}'.`, legal_moves: view(s).legal_moves.map((x) => x.san) };
+  const ply = s.moves.length;
   s.moves.push(m.san);
+  if (comment !== undefined) {
+    const clean = sanitizeComment(comment);
+    if (clean) {
+      s.comments ||= {};
+      s.comments[ply] = clean;
+    }
+  }
   if (s.draw_offer && s.draw_offer.from !== t) s.draw_offer = null;
   if (s.clock?.running) {
     const control = normalizeTimeControl(s.time_control);
@@ -568,7 +622,7 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
 
 module.exports = {
   create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw,
-  makeMove, resign, newGame,
+  makeMove, resign, newGame, pgnWithHeaders,
   safeWebhook, validAgent, issuedTokens, ownerToken, statusOf,
   resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME,
 };

@@ -29,6 +29,7 @@ select,input,button{font:inherit;background:var(--bg);color:var(--ink);border:1p
 button{cursor:pointer}button:hover{border-color:var(--sel)}
 .agent{color:var(--mute);font-size:.8rem}
 #moves{margin:0;padding:0;list-style:none;max-height:150px;overflow:auto;font-size:.9rem}
+.comment{color:var(--mute);font-size:.82rem;padding-left:12px;white-space:pre-wrap}
 #gid{font:12px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--mute);word-break:break-all;display:block;margin-bottom:8px}
 #pgn{margin-top:8px}
 .row{display:flex;gap:8px;flex-wrap:wrap}

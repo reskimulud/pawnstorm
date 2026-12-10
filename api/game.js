@@ -184,8 +184,13 @@ function createGameHandler(options = {}) {
         }
 
         const agent = req.query.agent;
-        const v = E.view(s, { agent, url, now: now() });
+        const spectator = req.query.spectator === "1" && !agent;
+        const v = E.view(s, { agent, url, now: now(), spectator });
         const format = req.query.format;
+        if (format === "pgn") {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.end(E.pgnWithHeaders(s, { comments: spectator }));
+        }
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
@@ -239,7 +244,7 @@ function createGameHandler(options = {}) {
           id: gid,
           owner_token: E.ownerToken(s),
           seat_tokens: E.issuedTokens(s),
-          ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}` }),
+          ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}`, spectator: body.spectator === true && !body.agent }),
         });
       }
 
@@ -252,7 +257,7 @@ function createGameHandler(options = {}) {
           ok: true, id,
           timeout: !!result.out.timeout,
           idle_forfeit: !!result.state.idle_forfeit,
-          ...E.view(result.state, { agent: body.agent, url, now: now() }),
+          ...E.view(result.state, { agent: body.agent, url, now: now(), spectator: body.spectator === true && !body.agent }),
         });
       }
       const result = await mutate(storeImpl, id, (s) => {
@@ -281,7 +286,16 @@ function createGameHandler(options = {}) {
         if (waitUntilImpl) waitUntilImpl(pending);
         else pending.catch(() => {});
       }
-      return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
+      return json(res, 200, {
+        ...result.out,
+        id,
+        ...E.view(result.state, {
+          agent: body.agent,
+          url,
+          now: now(),
+          spectator: body.spectator === true && !body.agent,
+        }),
+      });
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });
       if (e instanceof RateLimitError) {
