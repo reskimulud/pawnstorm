@@ -7,6 +7,7 @@ const { createMcpHandler } = require("../api/mcp");
 class MemoryStore {
   constructor() {
     this.values = new Map();
+    this.calls = { get: 0, getRev: 0, limit: 0 };
   }
 
   ready() {
@@ -14,19 +15,41 @@ class MemoryStore {
   }
 
   async get(id) {
+    this.calls.get++;
     const value = this.values.get(String(id));
     return value ? JSON.parse(JSON.stringify(value)) : null;
   }
 
+  async getRev(id) {
+    this.calls.getRev++;
+    const value = this.values.get(`pawnstorm:${id}:rev`);
+    return value === undefined ? null : Number(value);
+  }
+
   async set(id, state) {
     this.values.set(String(id), JSON.parse(JSON.stringify(state)));
+    this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
   }
 
   async cas(id, state, expectedRev) {
     const current = this.values.get(String(id));
     if (!current || (current.rev || 0) !== expectedRev) return false;
     this.values.set(String(id), JSON.parse(JSON.stringify(state)));
+    this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
     return true;
+  }
+
+  async limit(key, max, windowSeconds) {
+    this.calls.limit++;
+    const record = this.values.get(key) || { count: 0, expiresAt: Date.now() + windowSeconds * 1000 };
+    if (record.expiresAt <= Date.now()) {
+      record.count = 0;
+      record.expiresAt = Date.now() + windowSeconds * 1000;
+    }
+    record.count++;
+    this.values.set(key, record);
+    const ttl = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
+    return [record.count <= max ? 1 : 0, ttl];
   }
 }
 
@@ -204,24 +227,108 @@ test("invalid JSON and oversized bodies return 400", async () => {
   assert.equal(oversized.statusCode, 400);
 });
 
+test("new game ids are 20 hex characters and legacy ids remain readable", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await createGame(handler);
+  assert.match(created.id, /^[a-f0-9]{20}$/);
+
+  const legacyState = E.create("human", "ai");
+  await store.set("abcdef12", legacyState);
+  const legacy = await call(handler, { method: "GET", query: { g: "abcdef12" } });
+  assert.equal(legacy.statusCode, 200);
+  assert.equal(legacy.json.id, "abcdef12");
+
+  const invalid = await call(handler, { method: "GET", query: { g: "not-a-game-id" } });
+  assert.equal(invalid.statusCode, 400);
+});
+
+test("create requests are rate limited with Retry-After", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  for (let i = 0; i < 10; i++) {
+    const result = await call(handler, {
+      headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
+      body: { action: "create", white: "human", black: "ai" },
+    });
+    assert.equal(result.statusCode, 200);
+  }
+  const limited = await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.2" },
+    body: { action: "create", white: "human", black: "ai" },
+  });
+  assert.equal(limited.statusCode, 429);
+  assert.equal(limited.headers["retry-after"], "60");
+  assert.equal(limited.json.error, "rate limited");
+  assert.equal(limited.json.retry_after_s, 60);
+});
+
+test("long-poll reads only revision keys until a change arrives", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({
+    store,
+    waitUntil: () => {},
+    sleep: async () => {
+      const state = store.values.get("abcdef12");
+      state.rev = 1;
+      store.values.set("abcdef12", state);
+      store.values.set("pawnstorm:abcdef12:rev", 1);
+    },
+  });
+  await store.set("abcdef12", E.create("human", "ai"));
+  store.calls = { get: 0, getRev: 0, limit: 0 };
+
+  const result = await call(handler, {
+    method: "GET",
+    query: { g: "abcdef12", since: "0", wait: "1" },
+  });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.json.changed, true);
+  assert.equal(result.json.rev, 1);
+  assert.equal(store.calls.getRev, 2);
+  assert.equal(store.calls.get, 1);
+});
+
+test("GET supports ETag and returns 304 without loading state", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await createGame(handler);
+  store.calls = { get: 0, getRev: 0, limit: 0 };
+
+  const first = await call(handler, { method: "GET", query: { g: created.id } });
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.headers.etag, '"0"');
+  assert.equal(store.calls.get, 1);
+
+  store.calls = { get: 0, getRev: 0, limit: 0 };
+  const notModified = await call(handler, {
+    method: "GET",
+    query: { g: created.id },
+    headers: { "if-none-match": '"0"' },
+  });
+  assert.equal(notModified.statusCode, 304);
+  assert.equal(notModified.headers.etag, '"0"');
+  assert.equal(store.calls.get, 0);
+});
+
 test("MCP batch mutations run sequentially", async () => {
   const store = new MemoryStore();
   const handler = createMcpHandler({ store, waitUntil: () => {} });
   const state = E.create("ai", "ai");
   const white = await E.join(state, { agent: "white-ai", color: "white" });
   const black = await E.join(state, { agent: "black-ai", color: "black" });
-  await store.set("game", state);
+  await store.set("abcdef12", state);
   const result = await call(handler, {
     body: [
-      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "make_move", arguments: { game: "game", agent: "white-ai", seat_token: white.seat_token, move: "e2e4" } } },
-      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "make_move", arguments: { game: "game", agent: "black-ai", seat_token: black.seat_token, move: "e7e5" } } },
+      { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "make_move", arguments: { game: "abcdef12", agent: "white-ai", seat_token: white.seat_token, move: "e2e4" } } },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "make_move", arguments: { game: "abcdef12", agent: "black-ai", seat_token: black.seat_token, move: "e7e5" } } },
     ],
   });
   assert.equal(result.statusCode, 200);
   assert.equal(result.json.length, 2);
   const outputs = result.json.map((r) => JSON.parse(r.result.content[0].text));
   assert.equal(outputs.every((out) => out.ok), true);
-  assert.equal((await store.get("game")).moves.length, 2);
+  assert.equal((await store.get("abcdef12")).moves.length, 2);
 });
 
 test("webhooks reject IPv6 and private DNS targets and use manual redirects", async () => {
