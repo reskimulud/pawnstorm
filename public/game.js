@@ -4,7 +4,7 @@ const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const $ = (id) => document.getElementById(id);
 
 let GID = new URLSearchParams(location.search).get("g");
-let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0, promo = null;
+let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0, promo = null, gameEtag = null;
 
 const tokenKey = (id) => `pawnstorm:seat:${id}`;
 function storedTokens() {
@@ -65,7 +65,13 @@ async function pull() {
   if (!GID || busy) return;
   const v = version;
   try {
-    const out = await (await fetch(`/api/game?g=${GID}&since=${S ? S.rev : 0}&wait=6`)).json();
+    const headers = {};
+    if (gameEtag) headers["If-None-Match"] = gameEtag;
+    const r = await fetch(`/api/game?g=${GID}&since=${S ? S.rev : 0}&wait=6`, { headers });
+    if (r.status === 304) return;
+    const nextEtag = r.headers.get("ETag");
+    if (nextEtag) gameEtag = nextEtag;
+    const out = await r.json();
     if (v !== version) return; // a POST landed while we were waiting; its response is newer
     if (out.fen) { if (sig(out) !== sig(S)) { S = out; render(); } }
     else if (out.error) flash(out.error);
