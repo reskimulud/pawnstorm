@@ -10,11 +10,13 @@ const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_
 const ACTIONS = ["state", "create", "join", "ready", "unready", "leave", "start", "move", "resign", "new"];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
+const POLL_INTERVAL = 1000;
 
 const cors = (res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-None-Match");
+  res.setHeader("Access-Control-Expose-Headers", "ETag, Retry-After");
 };
 const json = (res, code, body) => {
   res.statusCode = code;
@@ -22,6 +24,11 @@ const json = (res, code, body) => {
   res.end(JSON.stringify(body));
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const etag = (rev) => `"${rev}"`;
+const matchesEtag = (header, rev) => {
+  if (!header) return false;
+  return String(header).split(",").some((value) => value.trim() === etag(rev));
+};
 
 function board(fen) {
   return fen.split(" ")[0].split("/").map((rank) => {
@@ -72,6 +79,7 @@ function instructions(id, v, url) {
     "",
     'Every response carries "next": the exact next call and why.',
     '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
+    "Jika 429, tunggu retry_after_s detik.",
     "",
     "PICK THE WAITING MODE THAT FITS YOU",
     `A. Can run code / loop -> long-poll. It answers the moment the state changes.`,
@@ -152,26 +160,48 @@ function createGameHandler(options = {}) {
         if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
         if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
-        let s = await storeImpl.get(id);
-        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-
         const since = req.query.since === undefined ? null : Number(req.query.since);
         const wait = Math.min(Number(req.query.wait) || 0, MAX_WAIT);
         if (since !== null && (!Number.isInteger(since) || since < 0)) return json(res, 400, { ok: false, error: "since must be a non-negative integer revision." });
-        const until = Date.now() + wait * 1000;
-        while (since !== null && wait > 0 && (s.rev || 0) <= since && Date.now() < until) {
-          await sleepImpl(700);
+        await checkRateLimit(storeImpl, {
+          ip: clientIp(req),
+          scope: wait > 0 ? "get-poll" : "get",
+          gameId: id,
+          limit: wait > 0 ? 30 : 120,
+          windowSeconds: 60,
+        });
+
+        let rev = await storeImpl.getRev(id);
+        let s = null;
+        if (rev === null) {
           s = await storeImpl.get(id);
+          if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+          rev = s.rev || 0;
         }
+        const until = Date.now() + wait * 1000;
+        while (since !== null && wait > 0 && rev <= since && Date.now() < until) {
+          await sleepImpl(POLL_INTERVAL);
+          rev = await storeImpl.getRev(id);
+          if (rev === null) rev = since;
+        }
+
+        if (matchesEtag(req.headers["if-none-match"], rev)) {
+          res.setHeader("ETag", etag(rev));
+          res.statusCode = 304;
+          return res.end();
+        }
+        if (!s || (since !== null && rev > since)) s = await storeImpl.get(id);
+        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
 
         const agent = req.query.agent;
         const v = E.view(s, { agent, url });
         const format = req.query.format;
+        res.setHeader("ETag", etag(rev));
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
         }
-        return json(res, 200, { ok: true, id, changed: since === null ? true : (s.rev || 0) > since, ...v });
+        return json(res, 200, { ok: true, id, changed: since === null ? true : rev > since, ...v });
       }
 
       if (req.method !== "POST") {
@@ -206,7 +236,7 @@ function createGameHandler(options = {}) {
           now: Date.now(),
           owner_key: key,
         });
-        const gid = crypto.randomBytes(5).toString("hex");
+        const gid = crypto.randomBytes(10).toString("hex");
         await storeImpl.set(gid, s);
         if (s.visibility === "public" && s.status === "lobby") await storeImpl.lobbyAdd(gid, s);
         return json(res, 200, {
@@ -220,6 +250,15 @@ function createGameHandler(options = {}) {
 
       if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
       if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
+      if (["move", "join", "resign", "new"].includes(action)) {
+        await checkRateLimit(storeImpl, {
+          ip: clientIp(req),
+          scope: "mutation",
+          gameId: id,
+          limit: 60,
+          windowSeconds: 60,
+        });
+      }
       if (action === "state") {
         const s = await storeImpl.get(id);
         if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
