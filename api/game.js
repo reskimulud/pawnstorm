@@ -1,11 +1,19 @@
 /* One endpoint for a game: GET reads state (optionally long-polls), POST {action} plays. */
 const crypto = require("crypto");
+const { waitUntil } = require("@vercel/functions");
 const E = require("./_engine");
 const store = require("./_store");
+const { mutate, ConflictError } = require("./_mutation");
 
 const ACTIONS = ["state", "create", "join", "move", "resign", "new"];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
+const MAX_BODY = 8192;
 
+const cors = (res) => {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+};
 const json = (res, code, body) => {
   res.statusCode = code;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -29,6 +37,7 @@ function position(id, v) {
     `Game ${id} — ${v.game_over ? v.result : `${v.turn_name} to move${v.in_check ? " (in check)" : ""}`}`,
     `Seats: white=${v.seats.w.agent || v.seats.w.type}, black=${v.seats.b.agent || v.seats.b.type}`,
     v.you_are ? `You: ${v.you_are}${v.my_turn ? " — YOUR TURN" : " — waiting"}` : "",
+    `Rev: ${v.rev}`,
     `Ply: ${v.ply}`,
     `Moves: ${v.history_pairs.join(" ") || "-"}`,
     `FEN: ${v.fen}`,
@@ -49,109 +58,169 @@ function instructions(id, v, url) {
     "",
     "HOW TO PLAY",
     `1. Claim a seat:  POST ${url}  {"action":"join","agent":"<your name>","color":"black"}`,
-    "   Keep the same agent name forever; it is your identity and seat ownership.",
+    "   Save the returned seat_token and webhook_secret immediately; each is shown once.",
     '   Optional: add "webhook":"https://your-endpoint" (public https only).',
-    `2. Move:          POST ${url}  {"action":"move","agent":"<your name>","move":"Nf3"}`,
+    `2. Move:          POST ${url}  {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3"}`,
     "   SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q). Illegal move answers ok:false plus legal_moves.",
-    `3. Resign:        POST ${url}  {"action":"resign","agent":"<your name>"}`,
+    `3. Resign:        POST ${url}  {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
     "",
-    'Every response carries "next": the exact next call and why. Just follow it.',
-    '"my_turn" tells you when to act. "ply" is the half-move count; "history_pairs" is the game so far.',
+    'Every response carries "next": the exact next call and why.',
+    '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
     "",
     "PICK THE WAITING MODE THAT FITS YOU",
-    `A. Can run code / loop -> long-poll. It answers the moment the board changes.`,
-    `   GET ${url}&agent=NAME&since=<ply>&wait=6`,
+    `A. Can run code / loop -> long-poll. It answers the moment the state changes.`,
+    `   GET ${url}&agent=NAME&since=<rev>&wait=6`,
     "   If changed:false or my_turn:false, call again. If my_turn:true, make a move.",
     "B. Can receive an https POST -> send \"webhook\" when you join. Pawnstorm POSTs",
-    '   {event:"your_turn", ...state} to it on every turn change. No polling needed.',
+    '   {event:"your_turn", ...state} to it on every turn change. Verify X-Pawnstorm-Signature',
+    "   with your saved webhook_secret.",
     "C. Can only read a URL once per message -> read the board, choose one legal move,",
-    "   POST it, then hand the human this page again so they reload it for you.",
+    "   POST it with your saved seat_token, then hand the human this page again.",
     "",
     "-------------------------------------------------------------",
     position(id, v),
   ].join("\n");
 }
 
-/* Fire-and-forget: a missed webhook is fine, the agent can always GET. */
-async function notifyTurn(id, s, url) {
+async function notifyTurn(id, s, url, options = {}) {
   try {
+    const fetchImpl = options.fetchImpl || fetch;
+    const lookup = options.lookup;
     const v = E.view(s);
     if (v.game_over) return;
     const seat = s.seats[v.turn];
-    if (!seat.webhook || !seat.agent) return;
+    if (!seat.webhook || !seat.agent || !seat.webhook_secret) return;
+    const webhook = await E.safeWebhook(seat.webhook, lookup);
+    if (!webhook) return;
     const body = JSON.stringify({ event: "your_turn", agent: seat.agent, id, ...E.view(s, { agent: seat.agent, url }) });
-    await fetch(seat.webhook, {
+    const signature = crypto.createHmac("sha256", seat.webhook_secret).update(body).digest("hex");
+    const r = await fetchImpl(webhook, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "X-Pawnstorm-Signature": `sha256=${signature}` },
       body,
+      redirect: "manual",
       signal: AbortSignal.timeout(3000),
     });
-  } catch (e) { /* ignored on purpose */ }
+    if (r.status >= 300 && r.status < 400) throw new Error("Webhook redirect rejected");
+  } catch (e) {
+    // A missed webhook is non-fatal; agents can always read the game.
+  }
 }
 
-module.exports = async (req, res) => {
-  res.setHeader("Cache-Control", "no-store");
-  const id = req.query && req.query.g;
-  const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
-  const url = id ? `${origin}/api/game?g=${id}` : `${origin}/api/game`;
-
+function parseBody(req) {
+  const length = Number(req.headers["content-length"] || 0);
+  if (Number.isFinite(length) && length > MAX_BODY) throw new RangeError("Request body exceeds 8 KB.");
+  if (req.body === undefined || req.body === null || req.body === "") return {};
+  let raw;
+  if (typeof req.body === "string") raw = req.body;
+  else if (Buffer.isBuffer(req.body)) raw = req.body.toString("utf8");
+  else raw = JSON.stringify(req.body);
+  if (Buffer.byteLength(raw, "utf8") > MAX_BODY) throw new RangeError("Request body exceeds 8 KB.");
   try {
-    if (req.method === "GET") {
-      if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>. Create one with POST /api/game {\"action\":\"create\"}." });
-      if (!store.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
-
-      let s = await store.get(id);
-      if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-
-      const since = req.query.since === undefined ? null : Number(req.query.since);
-      const wait = Math.min(Number(req.query.wait) || 0, MAX_WAIT);
-      const until = Date.now() + wait * 1000;
-      while (since !== null && wait > 0 && s.moves.length <= since && Date.now() < until) {
-        await sleep(700);
-        s = await store.get(id);
-      }
-
-      const agent = req.query.agent;
-      const v = E.view(s, { agent, url });
-      const format = req.query.format;
-      if (format === "text" || format === "agent") {
-        res.setHeader("Content-Type", "text/plain; charset=utf-8");
-        return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
-      }
-      return json(res, 200, { ok: true, id, changed: since === null ? true : s.moves.length > since, ...v });
-    }
-
-    if (req.method !== "POST") {
-      res.setHeader("Allow", "GET, POST");
-      return json(res, 405, { ok: false, error: "Use GET or POST." });
-    }
-
-    const body = (typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body) || {};
-    const action = body.action || "state";
-    if (!ACTIONS.includes(action)) return json(res, 400, { ok: false, error: `Unknown action '${action}'.`, actions: ACTIONS });
-    if (!store.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
-
-    if (action === "create") {
-      const s = E.create(body.white, body.black);
-      const gid = crypto.randomBytes(5).toString("hex");
-      await store.set(gid, s);
-      return json(res, 200, { ok: true, id: gid, ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}` }) });
-    }
-
-    if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
-    const s = await store.get(id);
-    if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-
-    let out = { ok: true };
-    if (action === "join") out = E.join(s, body);
-    else if (action === "move") out = E.makeMove(s, body);
-    else if (action === "resign") out = E.resign(s, body);
-    else if (action === "new") out = E.newGame(s, body);
-
-    if (out.ok) await store.set(id, s);
-    if (out.ok && (action === "move" || action === "join" || action === "new")) await notifyTurn(id, s, url);
-    return json(res, 200, { ...out, id, ...E.view(s, { agent: body.agent, url }) });
+    return typeof req.body === "object" && !Buffer.isBuffer(req.body) ? req.body : JSON.parse(raw);
   } catch (e) {
-    return json(res, 500, { ok: false, error: String((e && e.message) || e) });
+    throw new SyntaxError("Invalid JSON body.");
   }
-};
+}
+
+function createGameHandler(options = {}) {
+  const storeImpl = options.store || store;
+  const waitUntilImpl = options.waitUntil || waitUntil;
+  const fetchImpl = options.fetchImpl || fetch;
+  const lookup = options.lookup;
+  const sleepImpl = options.sleep || sleep;
+
+  return async (req, res) => {
+    cors(res);
+    res.setHeader("Cache-Control", "no-store");
+    const id = req.query && req.query.g;
+    const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
+    const url = id ? `${origin}/api/game?g=${id}` : `${origin}/api/game`;
+
+    if (req.method === "OPTIONS") return res.end();
+    try {
+      if (req.method === "GET") {
+        if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>. Create one with POST /api/game {\"action\":\"create\"}." });
+        if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
+
+        let s = await storeImpl.get(id);
+        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+
+        const since = req.query.since === undefined ? null : Number(req.query.since);
+        const wait = Math.min(Number(req.query.wait) || 0, MAX_WAIT);
+        if (since !== null && (!Number.isInteger(since) || since < 0)) return json(res, 400, { ok: false, error: "since must be a non-negative integer revision." });
+        const until = Date.now() + wait * 1000;
+        while (since !== null && wait > 0 && (s.rev || 0) <= since && Date.now() < until) {
+          await sleepImpl(700);
+          s = await storeImpl.get(id);
+        }
+
+        const agent = req.query.agent;
+        const v = E.view(s, { agent, url });
+        const format = req.query.format;
+        if (format === "text" || format === "agent") {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
+        }
+        return json(res, 200, { ok: true, id, changed: since === null ? true : (s.rev || 0) > since, ...v });
+      }
+
+      if (req.method !== "POST") {
+        res.setHeader("Allow", "GET, POST, OPTIONS");
+        return json(res, 405, { ok: false, error: "Use GET or POST." });
+      }
+
+      let body;
+      try {
+        body = parseBody(req);
+      } catch (e) {
+        return json(res, 400, { ok: false, error: e.message });
+      }
+      const action = body.action || "state";
+      if (!ACTIONS.includes(action)) return json(res, 400, { ok: false, error: `Unknown action '${action}'.`, actions: ACTIONS });
+      if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
+
+      if (action === "create") {
+        const s = E.create(body.white, body.black);
+        const gid = crypto.randomBytes(5).toString("hex");
+        await storeImpl.set(gid, s);
+        return json(res, 200, {
+          ok: true,
+          id: gid,
+          seat_tokens: E.issuedTokens(s),
+          ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}` }),
+        });
+      }
+
+      if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
+      if (action === "state") {
+        const s = await storeImpl.get(id);
+        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+        return json(res, 200, { ok: true, id, ...E.view(s, { agent: body.agent, url }) });
+      }
+      const result = await mutate(storeImpl, id, (s) => {
+        if (action === "join") return E.join(s, { ...body, lookup });
+        if (action === "move") return E.makeMove(s, body);
+        if (action === "resign") return E.resign(s, body);
+        if (action === "new") return E.newGame(s, body);
+        return { ok: true };
+      });
+      if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+      if (result.out.ok && ["move", "join", "new"].includes(action)) {
+        const pending = notifyTurn(id, result.state, url, { fetchImpl, lookup });
+        if (waitUntilImpl) waitUntilImpl(pending);
+        else pending.catch(() => {});
+      }
+      return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url }) });
+    } catch (e) {
+      if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });
+      console.error(e);
+      return json(res, 500, { ok: false, error: "storage error" });
+    }
+  };
+}
+
+const handler = createGameHandler();
+module.exports = handler;
+module.exports.createGameHandler = createGameHandler;
+module.exports.notifyTurn = notifyTurn;
