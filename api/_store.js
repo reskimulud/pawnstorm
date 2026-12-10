@@ -27,7 +27,22 @@ async function cmd(...args) {
 
 const ready = () => !!url && !!token;
 const get = async (id) => JSON.parse((await cmd("GET", `pawnstorm:${id}`)) || "null");
-const set = (id, state) => cmd("SET", `pawnstorm:${id}`, JSON.stringify(state), "EX", TTL);
+const getRev = async (id) => {
+  const rev = await cmd("GET", `pawnstorm:${id}:rev`);
+  return rev === null ? null : Number(rev);
+};
+const set = (id, state) => cmd(
+  "EVAL",
+  `redis.call("SET", KEYS[1], ARGV[1], "EX", tonumber(ARGV[3]))
+redis.call("SET", KEYS[2], ARGV[2], "EX", tonumber(ARGV[3]))
+return 1`,
+  "2",
+  `pawnstorm:${id}`,
+  `pawnstorm:${id}:rev`,
+  JSON.stringify(state),
+  state.rev || 0,
+  TTL,
+);
 const cas = (id, state, expectedRev) => cmd(
   "EVAL",
   `local c = redis.call("GET", KEYS[1])
@@ -35,12 +50,27 @@ if not c then return 0 end
 local s = cjson.decode(c)
 if (s.rev or 0) ~= tonumber(ARGV[1]) then return 0 end
 redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
+redis.call("SET", KEYS[2], ARGV[4], "EX", tonumber(ARGV[3]))
 return 1`,
-  "1",
+  "2",
   `pawnstorm:${id}`,
+  `pawnstorm:${id}:rev`,
   expectedRev,
   JSON.stringify(state),
   TTL,
+  state.rev || 0,
+);
+const limit = (key, max, windowSeconds) => cmd(
+  "EVAL",
+  `local count = redis.call("INCR", KEYS[1])
+if count == 1 then redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2])) end
+local ttl = redis.call("TTL", KEYS[1])
+if count > tonumber(ARGV[1]) then return {0, ttl} end
+return {1, ttl}`,
+  "1",
+  key,
+  max,
+  windowSeconds,
 );
 
-module.exports = { get, set, cas, ready, StorageError };
+module.exports = { get, getRev, set, cas, limit, ready, StorageError };
