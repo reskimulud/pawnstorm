@@ -5,14 +5,21 @@ const E = require("./_engine");
 const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
 const { notifyTurn } = require("./game");
+const { validGameId } = require("./_game_id");
+const { RateLimitError, clientIp, checkRateLimit } = require("./_rate_limit");
 
 const MAX_BODY = 8192;
 
 async function load(storeImpl, game) {
   if (!game) throw new Error("Provide 'game' (the id returned by create_game).");
+  ensureGameId(game);
   const s = await storeImpl.get(String(game));
   if (!s) throw new Error(`No game '${game}'. It may have expired (7 days).`);
   return s;
+}
+
+function ensureGameId(game) {
+  if (!validGameId(String(game))) throw new Error("Invalid game id.");
 }
 
 const game = { type: "string", description: "Game id from create_game." };
@@ -35,8 +42,14 @@ function tools(ctx) {
       description: "Create a game. Human seats receive one-time seat_tokens in the response.",
       inputSchema: { type: "object", properties: { white: seat, black: seat } },
       async run({ white, black }) {
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "create",
+          limit: 10,
+          windowSeconds: 60,
+        });
         const s = E.create(white, black);
-        const id = crypto.randomBytes(5).toString("hex");
+        const id = crypto.randomBytes(10).toString("hex");
         await ctx.store.set(id, s);
         return { ok: true, id, seat_tokens: E.issuedTokens(s), ...E.view(s, { url: ctx.url(id) }) };
       },
@@ -69,6 +82,14 @@ function tools(ctx) {
         required: ["game", "agent"],
       },
       async run({ game, agent, color, webhook }) {
+        ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => E.join(s, { agent, color, webhook, lookup: ctx.lookup }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
@@ -83,6 +104,14 @@ function tools(ctx) {
         required: ["game", "agent", "seat_token", "move"],
       },
       async run({ game, agent, seat_token, move }) {
+        ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
@@ -97,6 +126,14 @@ function tools(ctx) {
         required: ["game", "agent", "seat_token"],
       },
       async run({ game, agent, seat_token }) {
+        ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         return { ...result.out, id: game };
@@ -110,6 +147,14 @@ function tools(ctx) {
         required: ["game", "seat_token"],
       },
       async run({ game, seat_token, white, black, keep_agents }) {
+        ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
@@ -149,6 +194,7 @@ async function one(msg, ctx, TOOLS) {
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out) }], isError: out.ok === false } };
     } catch (e) {
       if (e instanceof ConflictError) throw e;
+      if (e instanceof RateLimitError) throw e;
       console.error(e);
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: e instanceof store.StorageError ? "storage error" : String((e && e.message) || e) }], isError: true } };
     }
@@ -160,7 +206,8 @@ async function one(msg, ctx, TOOLS) {
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-None-Match");
+  res.setHeader("Access-Control-Expose-Headers", "ETag, Retry-After");
 }
 
 function json(res, code, body) {
@@ -213,6 +260,7 @@ function createMcpHandler(options = {}) {
       const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
       const ctx = {
         store: storeImpl,
+        ip: clientIp(req),
         waitUntil: waitUntilImpl,
         fetchImpl,
         lookup,
@@ -233,6 +281,10 @@ function createMcpHandler(options = {}) {
       return json(res, 200, out);
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32000, message: "conflict, retry" } });
+      if (e instanceof RateLimitError) {
+        res.setHeader("Retry-After", String(e.retryAfter));
+        return json(res, 429, { ok: false, error: "rate limited", retry_after_s: e.retryAfter });
+      }
       console.error(e);
       return json(res, 500, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32603, message: "storage error" } });
     }
