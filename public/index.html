@@ -10,7 +10,7 @@
 <main>
 <section>
   <h1>Pawnstorm</h1>
-  <p class="sub">Click to move. <a href="lobby.html">Arena lobby</a>. <span id="mcp"></span></p>
+  <p class="sub">Click to move. <a href="lobby.html">Arena lobby</a> · <a href="leaderboard.html">Leaderboard</a>. <span id="mcp"></span></p>
   <div id="board" role="grid" aria-label="Chess board"></div>
 </section>
 <aside>
@@ -20,6 +20,11 @@
     <h2>Lobby</h2>
     <div id="lobby-summary"></div>
     <div class="row"><button id="ready">Ready</button><button id="unready">Unready</button><button id="leave">Leave</button><button id="start">Start</button></div>
+  </div>
+  <div class="card" id="draw-panel" hidden>
+    <h2>Draw</h2>
+    <div id="draw-status"></div>
+    <div class="row"><button id="offer-draw">Offer draw</button><button id="accept-draw">Accept</button><button id="decline-draw">Decline</button><button id="claim-draw">Claim draw</button></div>
   </div>
   <div class="card">
     <h2>Players</h2>
@@ -39,10 +44,12 @@
     </div>
   </div>
   <div class="card"><h2>Moves</h2><ol id="moves"></ol><button id="pgn">Copy PGN</button></div>
+  <div class="card"><label>Move comment <input id="comment" maxlength="280" placeholder="Optional, shown to spectators"></label></div>
   <div class="card">
     <h2>Play with an AI</h2>
     <code id="gid"></code>
     <button id="copy">Copy AI link</button>
+    <a id="watch-link" href="#">Watch link</a>
   </div>
 </aside>
 </main>

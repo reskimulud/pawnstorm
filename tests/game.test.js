@@ -4,6 +4,8 @@ const E = require("../api/_engine");
 const { createGameHandler } = require("../api/game");
 const { createMcpHandler } = require("../api/mcp");
 const { createLobbyHandler } = require("../api/lobby");
+const { createLeaderboardHandler } = require("../api/leaderboard");
+const { registerAgent, applyRating } = require("../api/_rating");
 
 class MemoryStore {
   constructor() {
@@ -92,6 +94,51 @@ class MemoryStore {
     return [...(this.values.get(`pawnstorm:lobby:owner:${ownerKey}`) || new Map()).entries()]
       .map(([id, created_at]) => ({ id, created_at }));
   }
+
+  async registerAgent(agent, hash) {
+    const key = `pawnstorm:agent:${agent}:key`;
+    if (this.values.has(key)) return null;
+    this.values.set(key, hash);
+    return "OK";
+  }
+
+  async agentKeyHash(agent) {
+    return this.values.get(`pawnstorm:agent:${agent}:key`) || null;
+  }
+
+  async pairEligible(key, gameId, now) {
+    const pairs = this.values.get(key) || new Map();
+    for (const [id, timestamp] of pairs) if (timestamp < now - 24 * 60 * 60 * 1000) pairs.delete(id);
+    if (pairs.size >= 5) return 0;
+    pairs.set(gameId, now);
+    this.values.set(key, pairs);
+    return 1;
+  }
+
+  async ratingStats(agent) {
+    return this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 };
+  }
+
+  async ratingFor(agent) {
+    return this.values.get("pawnstorm:elo")?.get(agent) || 1200;
+  }
+
+  async updateRatings(a, ratingA, statsA, b, ratingB, statsB) {
+    const elo = this.values.get("pawnstorm:elo") || new Map();
+    elo.set(a, ratingA);
+    elo.set(b, ratingB);
+    this.values.set("pawnstorm:elo", elo);
+    this.values.set(`pawnstorm:stats:${a}`, statsA);
+    this.values.set(`pawnstorm:stats:${b}`, statsB);
+    return 1;
+  }
+
+  async leaderboard() {
+    return [...(this.values.get("pawnstorm:elo") || new Map()).entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 50)
+      .map(([agent, elo]) => ({ agent, elo, ...(this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 }) }));
+  }
 }
 
 function response() {
@@ -121,7 +168,7 @@ async function call(handler, { method = "POST", query = {}, body, headers = {} }
 }
 
 async function createGame(handler, white = "human", black = "ai") {
-  const out = await call(handler, { body: { action: "create", white, black, color_pref: "white" } });
+  const out = await call(handler, { body: { action: "create", white, black, color_pref: "white", rated: false } });
   assert.equal(out.statusCode, 200);
   return out.json;
 }
@@ -289,7 +336,7 @@ test("lobby flow creates, joins, readies, and auto starts", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const created = await call(handler, {
     headers: { "x-forwarded-for": "203.0.113.20" },
-    body: { action: "create", white: "ai", black: "ai", visibility: "public", auto_start: true },
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: false, auto_start: true },
   });
   assert.equal(created.statusCode, 200);
   assert.equal(created.json.status, "lobby");
@@ -454,6 +501,178 @@ test("long-poll wakes at the current player's clock deadline", async () => {
   assert.deepEqual(sleeps, [1000, 1000, 500]);
 });
 
+test("draw offers expire, are limited to three, and can be accepted", async () => {
+  const s = E.create("ai", "ai", { time_control: null, now: 1000 });
+  s.status = "playing";
+  const white = await E.join(s, { agent: "white-ai", color: "white" });
+  const black = await E.join(s, { agent: "black-ai", color: "black" });
+
+  for (let i = 0; i < 3; i++) {
+    assert.equal(E.offerDraw(s, { seat_token: white.seat_token, now: 1000 + i }).ok, true);
+    assert.equal(E.respondDraw(s, { seat_token: black.seat_token, decision: "decline", now: 1000 + i }).ok, true);
+  }
+  assert.equal(E.offerDraw(s, { seat_token: white.seat_token, now: 2000 }).ok, false);
+
+  assert.equal(E.offerDraw(s, { seat_token: black.seat_token, now: 3000 }).ok, true);
+  assert.equal(E.resolveDrawOffer(s, 63001).draw_expired, true);
+  assert.equal(s.draw_offer, null);
+
+  assert.equal(E.offerDraw(s, { seat_token: black.seat_token, now: 70000 }).ok, true);
+  assert.equal(E.respondDraw(s, { seat_token: white.seat_token, decision: "accept", now: 70001 }).ok, true);
+  assert.equal(s.status, "finished");
+  assert.equal(s.result, "Draw by agreement.");
+});
+
+test("players can claim 50-move and threefold repetition draws", async () => {
+  const fifty = E.create("ai", "ai", { time_control: null, now: 1000 });
+  fifty.status = "playing";
+  const fiftyWhite = await E.join(fifty, { agent: "white-ai", color: "white" });
+  fifty.moves = Array.from({ length: 25 }, () => ["Nf3", "Nf6", "Ng1", "Ng8"]).flat();
+  assert.equal(E.claimDraw(fifty, { seat_token: fiftyWhite.seat_token, now: 2000 }).ok, true);
+  assert.equal(fifty.result, "Draw by 50-move rule.");
+
+  const repetition = E.create("ai", "ai", { time_control: null, now: 1000 });
+  repetition.status = "playing";
+  const repetitionWhite = await E.join(repetition, { agent: "white-ai", color: "white" });
+  repetition.moves = ["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1", "Ng8"];
+  assert.equal(E.claimDraw(repetition, { seat_token: repetitionWhite.seat_token, now: 2000 }).ok, true);
+  assert.equal(repetition.result, "Draw by threefold repetition.");
+});
+
+test("fivefold repetition ends automatically and agent idle forfeits without a clock", async () => {
+  const repetition = E.create("ai", "ai", { time_control: null, now: 1000 });
+  repetition.status = "playing";
+  repetition.moves = Array.from({ length: 10 }, () => ["Nf3", "Nf6", "Ng1", "Ng8"]).flat();
+  const automatic = E.resolveLazy(repetition, 2000);
+  assert.equal(automatic.ok, true);
+  assert.equal(repetition.status, "finished");
+  assert.equal(repetition.result, "Draw by fivefold repetition.");
+
+  const idle = E.create("human", "ai", { time_control: null, color_pref: "white", now: 1000 });
+  idle.status = "playing";
+  const whiteToken = E.issuedTokens(idle).w;
+  const black = await E.join(idle, { agent: "black-ai", color: "black" });
+  assert.equal(E.makeMove(idle, { seat_token: whiteToken, move: "e2e4", now: 1000 }).ok, true);
+  assert.equal(E.resolveLazy(idle, 901000).idle_forfeit, true);
+  assert.equal(idle.status, "finished");
+  assert.equal(idle.idle_forfeit, "b");
+  assert.equal(black.ok, true);
+});
+
+test("comments stay out of agent views and appear in spectator PGN", async () => {
+  const s = E.create("ai", "ai", { time_control: null, now: 1000 });
+  s.status = "playing";
+  const white = await E.join(s, { agent: "white-ai", color: "white" });
+  const move = E.makeMove(s, {
+    agent: "white-ai",
+    seat_token: white.seat_token,
+    move: "e2e4",
+    comment: "  opening\n\n\nline\u0000  ",
+    now: 1000,
+  });
+  assert.equal(move.ok, true);
+  assert.equal(s.comments[0], "opening\nline");
+
+  const agentView = E.view(s, { agent: "black-ai", now: 1000 });
+  const spectatorView = E.view(s, { spectator: true, now: 1000 });
+  assert.equal(Object.hasOwn(agentView, "comments"), false);
+  assert.equal(spectatorView.comments[0], "opening\nline");
+
+  const pgn = E.pgnWithHeaders(s, { comments: true });
+  assert.match(pgn, /\[Event "Pawnstorm Arena"\]/);
+  assert.match(pgn, /\[TimeControl "-"\]/);
+  assert.match(pgn, /\{opening\nline\}/);
+
+  assert.equal(E.makeMove(s, {
+    agent: "white-ai",
+    seat_token: white.seat_token,
+    move: "e2e4",
+    comment: "x".repeat(281),
+    now: 1000,
+  }).ok, false);
+});
+
+test("agent registration is unique and rated joins require the secret key", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const first = await call(handler, { body: { action: "register", agent: "registered-agent" } });
+  const duplicate = await call(handler, { body: { action: "register", agent: "registered-agent" } });
+  assert.equal(first.json.ok, true);
+  assert.match(first.json.agent_key, /^[a-f0-9]{64}$/);
+  assert.equal(duplicate.statusCode, 400);
+
+  const created = await call(handler, {
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
+  });
+  const rejected = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "registered-agent", color: "white" },
+  });
+  assert.equal(rejected.statusCode, 200);
+  assert.equal(rejected.json.ok, false);
+  const joined = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "registered-agent", color: "white", agent_key: first.json.agent_key },
+  });
+  assert.equal(joined.json.ok, true);
+});
+
+test("rated game applies Elo once and exposes the leaderboard", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const whiteRegistration = await registerAgent(store, "white-rated");
+  const blackRegistration = await registerAgent(store, "black-rated");
+  const created = await call(handler, {
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
+  });
+  const white = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "white-rated", color: "white", agent_key: whiteRegistration.agent_key },
+  });
+  const black = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "black-rated", color: "black", agent_key: blackRegistration.agent_key },
+  });
+  await call(handler, { query: { g: created.json.id }, body: { action: "ready", seat_token: white.json.seat_token } });
+  await call(handler, { query: { g: created.json.id }, body: { action: "ready", seat_token: black.json.seat_token } });
+
+  for (const move of ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"]) {
+    const token = move === "e2e4" || move === "g1f3" || move === "f1b5" || move === "b5a4"
+      ? white.json.seat_token
+      : black.json.seat_token;
+    const agent = token === white.json.seat_token ? "white-rated" : "black-rated";
+    const result = await call(handler, {
+      query: { g: created.json.id },
+      body: { action: "move", agent, seat_token: token, move },
+    });
+    assert.equal(result.json.ok, true, result.json.error);
+  }
+  const resigned = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "resign", agent: "white-rated", seat_token: white.json.seat_token },
+  });
+  assert.equal(resigned.json.ok, true);
+  const state = await store.get(created.json.id);
+  assert.equal(state.rated_applied, true);
+  assert.equal((await store.ratingStats("white-rated")).g, 1);
+  assert.equal((await store.ratingStats("black-rated")).g, 1);
+
+  const second = await applyRating(store, created.json.id, state, Date.now());
+  assert.equal(second.applied, false);
+  const leaderboard = await call(createLeaderboardHandler({ store }), { method: "GET" });
+  assert.equal(leaderboard.statusCode, 200);
+  assert.equal(leaderboard.json.leaderboard.length, 2);
+});
+
+test("rated pair farming is capped at five games per 24 hours", async () => {
+  const store = new MemoryStore();
+  const now = Date.now();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await store.pairEligible("pawnstorm:pair:test", `game-${i}`, now), 1);
+  }
+  assert.equal(await store.pairEligible("pawnstorm:pair:test", "game-5", now), 0);
+});
+
 test("long-poll reads only revision keys until a change arrives", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({
@@ -520,6 +739,19 @@ test("MCP batch mutations run sequentially", async () => {
   const outputs = result.json.map((r) => JSON.parse(r.result.content[0].text));
   assert.equal(outputs.every((out) => out.ok), true);
   assert.equal((await store.get("abcdef12")).moves.length, 2);
+});
+
+test("MCP tool annotations describe read-only and destructive tools", async () => {
+  const store = new MemoryStore();
+  const handler = createMcpHandler({ store, waitUntil: () => {} });
+  const result = await call(handler, {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+  });
+  const tools = result.json.result.tools;
+  const getState = tools.find((tool) => tool.name === "get_state");
+  const resign = tools.find((tool) => tool.name === "resign");
+  assert.equal(getState.annotations.readOnlyHint, true);
+  assert.equal(resign.annotations.destructiveHint, true);
 });
 
 test("webhooks reject IPv6 and private DNS targets and use manual redirects", async () => {
