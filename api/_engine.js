@@ -35,6 +35,12 @@ const validOwnerToken = (s, token) => {
   const expected = hashSecret(token);
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 };
+const validAgentKeyHash = (hash, token) => {
+  if (typeof hash !== "string" || typeof token !== "string") return false;
+  const actual = Buffer.from(hash, "base64");
+  const expected = hashSecret(token);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+};
 const issuedTokens = (s) => {
   const tokens = s.__issued_tokens || {};
   delete s.__issued_tokens;
@@ -62,6 +68,16 @@ function result(s, g) {
   if (g.in_stalemate()) return "Draw by stalemate.";
   if (g.insufficient_material()) return "Draw by insufficient material.";
   return null;
+}
+
+function outcome(s) {
+  if (!s || statusOf(s) !== "finished") return null;
+  if (s.resigned) return { winner: s.resigned === "w" ? "b" : "w", draw: false };
+  if (s.timed_out) return { winner: s.timed_out === "w" ? "b" : "w", draw: false };
+  if (s.idle_forfeit) return { winner: s.idle_forfeit === "w" ? "b" : "w", draw: false };
+  const g = build(s);
+  if (g.in_checkmate()) return { winner: g.turn() === "w" ? "b" : "w", draw: false };
+  return { winner: null, draw: true };
 }
 
 function halfmoveClock(g) {
@@ -623,6 +639,6 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
 module.exports = {
   create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw,
   makeMove, resign, newGame, pgnWithHeaders,
-  safeWebhook, validAgent, issuedTokens, ownerToken, statusOf,
+  safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome,
   resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME,
 };

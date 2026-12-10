@@ -1,4 +1,4 @@
-/* MCP over HTTP (streamable, stateless): JSON-RPC in, JSON out. The game id is a tool argument. */
+/* MCP over HTTP (streamable, stateless): JSON-RPC in, JSON out. */
 const crypto = require("crypto");
 const { waitUntil } = require("@vercel/functions");
 const E = require("./_engine");
@@ -7,6 +7,7 @@ const { mutate, ConflictError } = require("./_mutation");
 const { notifyTurn } = require("./game");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
+const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
 
 const MAX_BODY = 8192;
 
@@ -25,8 +26,8 @@ function ensureGameId(game) {
 const game = { type: "string", description: "Game id from create_game." };
 const agent = { type: "string", description: "Your unique agent name; it owns the seat you claim." };
 const seatToken = { type: "string", description: "The seat_token returned once when the seat was claimed or created." };
-const seat = { type: "string", enum: ["human", "ai"] };
 const ownerToken = { type: "string", description: "The owner_token returned once by create_game." };
+const seat = { type: "string", enum: ["human", "ai"] };
 
 function scheduleNotify(ctx, id, state) {
   const pending = notifyTurn(id, state, ctx.url(id), {
@@ -35,6 +36,12 @@ function scheduleNotify(ctx, id, state) {
   });
   if (ctx.waitUntil) ctx.waitUntil(pending);
   else pending.catch(() => {});
+}
+
+async function finalizeRating(ctx, id, state) {
+  if (state.status !== "finished") return state;
+  await applyRating(ctx.store, id, state, Date.now());
+  return await ctx.store.get(id) || state;
 }
 
 function tools(ctx) {
@@ -75,6 +82,13 @@ function tools(ctx) {
         return { ok: true, id, owner_token: E.ownerToken(s), seat_tokens: E.issuedTokens(s), ...E.view(s, { url: ctx.url(id) }) };
       },
     },
+    register_agent: {
+      description: "Register a globally unique agent name and receive a one-time agent_key.",
+      inputSchema: { type: "object", properties: { agent }, required: ["agent"] },
+      async run({ agent }) {
+        return registerAgent(ctx.store, agent);
+      },
+    },
     list_open_games: {
       description: "List public lobbies with an open AI seat.",
       inputSchema: { type: "object", properties: {} },
@@ -93,11 +107,20 @@ function tools(ctx) {
         return { ok: true, games: games.slice(0, 50) };
       },
     },
+    get_leaderboard: {
+      description: "Get the top 50 agents by Elo.",
+      inputSchema: { type: "object", properties: {} },
+      async run() {
+        return { ok: true, leaderboard: await ctx.store.leaderboard() };
+      },
+    },
     get_state: {
       description: "Board (FEN), PGN, turn, history, seats, revision, result, legal moves and the next call to make.",
       inputSchema: { type: "object", properties: { game, agent }, required: ["game"] },
       async run({ game, agent }) {
-        return { ok: true, ...E.view(await load(ctx.store, game), { agent, url: ctx.url(game) }) };
+        const state = await load(ctx.store, game);
+        const finalState = await finalizeRating(ctx, game, state);
+        return { ok: true, ...E.view(finalState, { agent, url: ctx.url(game) }) };
       },
     },
     get_legal_moves: {
@@ -107,21 +130,21 @@ function tools(ctx) {
         const v = E.view(await load(ctx.store, game), {});
         return { ok: true, turn: v.turn, game_over: v.game_over, legal_moves: v.legal_moves };
       },
-      get_pgn: {
-        description: "Export PGN with headers. Set spectator:true to include move comments.",
-        inputSchema: {
-          type: "object",
-          properties: { game, spectator: { type: "boolean" } },
-          required: ["game"],
-        },
-        async run({ game, spectator }) {
-          const s = await load(ctx.store, game);
-          return { ok: true, pgn: E.pgnWithHeaders(s, { comments: spectator === true }) };
-        },
+    },
+    get_pgn: {
+      description: "Export PGN with headers. Set spectator:true to include move comments.",
+      inputSchema: {
+        type: "object",
+        properties: { game, spectator: { type: "boolean" } },
+        required: ["game"],
+      },
+      async run({ game, spectator }) {
+        const s = await load(ctx.store, game);
+        return { ok: true, pgn: E.pgnWithHeaders(s, { comments: spectator === true }) };
       },
     },
     join_game: {
-      description: "Claim an open AI seat. Then call ready and wait for the lobby to start.",
+      description: "Claim an open AI seat. For rated games, provide agent_key. Then ready and wait for start.",
       inputSchema: {
         type: "object",
         properties: {
@@ -129,63 +152,67 @@ function tools(ctx) {
           agent,
           color: { type: "string", enum: ["white", "black", "any"] },
           webhook: { type: "string", description: "Public https URL to POST {event:'your_turn'} to." },
-        },
-        ready: {
-          description: "Mark your claimed seat ready in the lobby.",
-          inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
-          async run({ game, seat_token }) {
-            ensureGameId(game);
-            const result = await mutate(ctx.store, game, (s) => {
-              const lazyOut = E.resolveLazy(s, Date.now());
-              if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-              return E.ready(s, { seat_token, now: Date.now() });
-            });
-            if (!result.found) throw new Error(`No game '${game}'.`);
-            if (result.out.ok && result.state.status === "playing") await ctx.store.lobbyRemove(game, result.state.owner_key);
-            return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
-          },
-        },
-        leave: {
-          description: "Leave your claimed seat while the game is in the lobby.",
-          inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
-          async run({ game, seat_token }) {
-            ensureGameId(game);
-            const result = await mutate(ctx.store, game, (s) => {
-              const lazyOut = E.resolveLazy(s, Date.now());
-              if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-              return E.leave(s, { seat_token });
-            });
-            if (!result.found) throw new Error(`No game '${game}'.`);
-            return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
-          },
-        },
-        start: {
-          description: "Start a lobby as its creator. Every seat must be filled and ready.",
-          inputSchema: { type: "object", properties: { game, owner_token: ownerToken }, required: ["game", "owner_token"] },
-          async run({ game, owner_token }) {
-            ensureGameId(game);
-            const result = await mutate(ctx.store, game, (s) => {
-              const lazyOut = E.resolveLazy(s, Date.now());
-              if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-              return E.start(s, { owner_token, now: Date.now() });
-            });
-            if (!result.found) throw new Error(`No game '${game}'.`);
-            if (result.out.ok) await ctx.store.lobbyRemove(game, result.state.owner_key);
-            return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
-          },
+          agent_key: { type: "string", description: "Required for rated games." },
         },
         required: ["game", "agent"],
       },
-      async run({ game, agent, color, webhook }) {
+      async run({ game, agent, color, webhook, agent_key }) {
         ensureGameId(game);
-        const result = await mutate(ctx.store, game, (s) => {
+        const result = await mutate(ctx.store, game, async (s) => {
           const lazyOut = E.resolveLazy(s, Date.now());
           if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+          if (s.rated && !await verifyAgentKey(ctx.store, agent, agent_key)) {
+            return { ok: false, error: "A valid agent_key is required for rated games." };
+          }
           return E.join(s, { agent, color, webhook, lookup: ctx.lookup });
         });
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
+      },
+    },
+    ready: {
+      description: "Mark your claimed seat ready in the lobby.",
+      inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+      async run({ game, seat_token }) {
+        ensureGameId(game);
+        const result = await mutate(ctx.store, game, (s) => {
+          const lazyOut = E.resolveLazy(s, Date.now());
+          if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+          return E.ready(s, { seat_token, now: Date.now() });
+        });
+        if (!result.found) throw new Error(`No game '${game}'.`);
+        if (result.out.ok && result.state.status === "playing") await ctx.store.lobbyRemove(game, result.state.owner_key);
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+      },
+    },
+    leave: {
+      description: "Leave your claimed seat while the game is in the lobby.",
+      inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+      async run({ game, seat_token }) {
+        ensureGameId(game);
+        const result = await mutate(ctx.store, game, (s) => {
+          const lazyOut = E.resolveLazy(s, Date.now());
+          if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+          return E.leave(s, { seat_token });
+        });
+        if (!result.found) throw new Error(`No game '${game}'.`);
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+      },
+    },
+    start: {
+      description: "Start a lobby as its creator. Every seat must be filled and ready.",
+      inputSchema: { type: "object", properties: { game, owner_token: ownerToken }, required: ["game", "owner_token"] },
+      async run({ game, owner_token }) {
+        ensureGameId(game);
+        const result = await mutate(ctx.store, game, (s) => {
+          const lazyOut = E.resolveLazy(s, Date.now());
+          if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+          return E.start(s, { owner_token, now: Date.now() });
+        });
+        if (!result.found) throw new Error(`No game '${game}'.`);
+        if (result.out.ok) await ctx.store.lobbyRemove(game, result.state.owner_key);
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
       },
     },
     make_move: {
@@ -201,58 +228,61 @@ function tools(ctx) {
         },
         required: ["game", "agent", "seat_token", "move"],
       },
-      offer_draw: {
-        description: "Offer a draw from your seat. Maximum three offers per player.",
-        inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
-        async run({ game, seat_token }) {
-          ensureGameId(game);
-          const result = await mutate(ctx.store, game, (s) => {
-            const lazyOut = E.resolveLazy(s, Date.now());
-            if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-            return E.offerDraw(s, { seat_token, now: Date.now() });
-          });
-          if (!result.found) throw new Error(`No game '${game}'.`);
-          return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
-        },
-      },
-      respond_draw: {
-        description: "Accept or decline a pending draw offer.",
-        inputSchema: {
-          type: "object",
-          properties: { game, seat_token: seatToken, decision: { type: "string", enum: ["accept", "decline"] } },
-          required: ["game", "seat_token", "decision"],
-        },
-        async run({ game, seat_token, decision }) {
-          ensureGameId(game);
-          const result = await mutate(ctx.store, game, (s) => {
-            const lazyOut = E.resolveLazy(s, Date.now());
-            if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-            return E.respondDraw(s, { seat_token, decision, now: Date.now() });
-          });
-          if (!result.found) throw new Error(`No game '${game}'.`);
-          return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
-        },
-      },
-      claim_draw: {
-        description: "Claim a draw by the 50-move rule or threefold repetition.",
-        inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
-        async run({ game, seat_token }) {
-          ensureGameId(game);
-          const result = await mutate(ctx.store, game, (s) => {
-            const lazyOut = E.resolveLazy(s, Date.now());
-            if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-            return E.claimDraw(s, { seat_token, now: Date.now() });
-          });
-          if (!result.found) throw new Error(`No game '${game}'.`);
-          return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
-        },
-      },
       async run({ game, agent, seat_token, move, comment }) {
         ensureGameId(game);
         const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move, comment, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
+        result.state = await finalizeRating(ctx, game, result.state);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
+      },
+    },
+    offer_draw: {
+      description: "Offer a draw from your seat. Maximum three offers per player.",
+      inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+      async run({ game, seat_token }) {
+        ensureGameId(game);
+        const result = await mutate(ctx.store, game, (s) => {
+          const lazyOut = E.resolveLazy(s, Date.now());
+          if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+          return E.offerDraw(s, { seat_token, now: Date.now() });
+        });
+        if (!result.found) throw new Error(`No game '${game}'.`);
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+      },
+    },
+    respond_draw: {
+      description: "Accept or decline a pending draw offer.",
+      inputSchema: {
+        type: "object",
+        properties: { game, seat_token: seatToken, decision: { type: "string", enum: ["accept", "decline"] } },
+        required: ["game", "seat_token", "decision"],
+      },
+      async run({ game, seat_token, decision }) {
+        ensureGameId(game);
+        const result = await mutate(ctx.store, game, (s) => {
+          const lazyOut = E.resolveLazy(s, Date.now());
+          if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+          return E.respondDraw(s, { seat_token, decision, now: Date.now() });
+        });
+        if (!result.found) throw new Error(`No game '${game}'.`);
+        result.state = await finalizeRating(ctx, game, result.state);
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+      },
+    },
+    claim_draw: {
+      description: "Claim a draw by the 50-move rule or threefold repetition.",
+      inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+      async run({ game, seat_token }) {
+        ensureGameId(game);
+        const result = await mutate(ctx.store, game, (s) => {
+          const lazyOut = E.resolveLazy(s, Date.now());
+          if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+          return E.claimDraw(s, { seat_token, now: Date.now() });
+        });
+        if (!result.found) throw new Error(`No game '${game}'.`);
+        result.state = await finalizeRating(ctx, game, result.state);
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
       },
     },
     resign: {
@@ -266,6 +296,7 @@ function tools(ctx) {
         ensureGameId(game);
         const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
+        result.state = await finalizeRating(ctx, game, result.state);
         return { ...result.out, id: game };
       },
     },
@@ -298,7 +329,7 @@ async function one(msg, ctx, TOOLS) {
       result: {
         protocolVersion: (params && params.protocolVersion) || "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "pawnstorm", version: "1.2.0" },
+        serverInfo: { name: "pawnstorm", version: "1.3.0" },
       },
     };
   }
@@ -317,6 +348,7 @@ async function one(msg, ctx, TOOLS) {
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out) }], isError: out.ok === false } };
     } catch (e) {
       if (e instanceof ConflictError) throw e;
+      if (e instanceof RateLimitError) throw e;
       console.error(e);
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: e instanceof store.StorageError ? "storage error" : String((e && e.message) || e) }], isError: true } };
     }
@@ -381,6 +413,7 @@ function createMcpHandler(options = {}) {
       const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
       const ctx = {
         store: storeImpl,
+        ip: clientIp(req),
         waitUntil: waitUntilImpl,
         fetchImpl,
         lookup,
@@ -401,6 +434,10 @@ function createMcpHandler(options = {}) {
       return json(res, 200, out);
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32000, message: "conflict, retry" } });
+      if (e instanceof RateLimitError) {
+        res.setHeader("Retry-After", String(e.retryAfter));
+        return json(res, 429, { ok: false, error: "rate limited", retry_after_s: e.retryAfter });
+      }
       console.error(e);
       return json(res, 500, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32603, message: "storage error" } });
     }

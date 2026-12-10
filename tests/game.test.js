@@ -4,6 +4,8 @@ const E = require("../api/_engine");
 const { createGameHandler } = require("../api/game");
 const { createMcpHandler } = require("../api/mcp");
 const { createLobbyHandler } = require("../api/lobby");
+const { createLeaderboardHandler } = require("../api/leaderboard");
+const { registerAgent, applyRating } = require("../api/_rating");
 
 class MemoryStore {
   constructor() {
@@ -69,6 +71,51 @@ class MemoryStore {
     return [...(this.values.get(`pawnstorm:lobby:owner:${ownerKey}`) || new Map()).entries()]
       .map(([id, created_at]) => ({ id, created_at }));
   }
+
+  async registerAgent(agent, hash) {
+    const key = `pawnstorm:agent:${agent}:key`;
+    if (this.values.has(key)) return null;
+    this.values.set(key, hash);
+    return "OK";
+  }
+
+  async agentKeyHash(agent) {
+    return this.values.get(`pawnstorm:agent:${agent}:key`) || null;
+  }
+
+  async pairEligible(key, gameId, now) {
+    const pairs = this.values.get(key) || new Map();
+    for (const [id, timestamp] of pairs) if (timestamp < now - 24 * 60 * 60 * 1000) pairs.delete(id);
+    if (pairs.size >= 5) return 0;
+    pairs.set(gameId, now);
+    this.values.set(key, pairs);
+    return 1;
+  }
+
+  async ratingStats(agent) {
+    return this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 };
+  }
+
+  async ratingFor(agent) {
+    return this.values.get("pawnstorm:elo")?.get(agent) || 1200;
+  }
+
+  async updateRatings(a, ratingA, statsA, b, ratingB, statsB) {
+    const elo = this.values.get("pawnstorm:elo") || new Map();
+    elo.set(a, ratingA);
+    elo.set(b, ratingB);
+    this.values.set("pawnstorm:elo", elo);
+    this.values.set(`pawnstorm:stats:${a}`, statsA);
+    this.values.set(`pawnstorm:stats:${b}`, statsB);
+    return 1;
+  }
+
+  async leaderboard() {
+    return [...(this.values.get("pawnstorm:elo") || new Map()).entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 50)
+      .map(([agent, elo]) => ({ agent, elo, ...(this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 }) }));
+  }
 }
 
 function response() {
@@ -98,7 +145,7 @@ async function call(handler, { method = "POST", query = {}, body, headers = {} }
 }
 
 async function createGame(handler, white = "human", black = "ai") {
-  const out = await call(handler, { body: { action: "create", white, black, color_pref: "white" } });
+  const out = await call(handler, { body: { action: "create", white, black, color_pref: "white", rated: false } });
   assert.equal(out.statusCode, 200);
   return out.json;
 }
@@ -266,7 +313,7 @@ test("lobby flow creates, joins, readies, and auto starts", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const created = await call(handler, {
     headers: { "x-forwarded-for": "203.0.113.20" },
-    body: { action: "create", white: "ai", black: "ai", visibility: "public", auto_start: true },
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: false, auto_start: true },
   });
   assert.equal(created.statusCode, 200);
   assert.equal(created.json.status, "lobby");
@@ -483,6 +530,87 @@ test("comments stay out of agent views and appear in spectator PGN", async () =>
     comment: "x".repeat(281),
     now: 1000,
   }).ok, false);
+});
+
+test("agent registration is unique and rated joins require the secret key", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const first = await call(handler, { body: { action: "register", agent: "registered-agent" } });
+  const duplicate = await call(handler, { body: { action: "register", agent: "registered-agent" } });
+  assert.equal(first.json.ok, true);
+  assert.match(first.json.agent_key, /^[a-f0-9]{64}$/);
+  assert.equal(duplicate.statusCode, 400);
+
+  const created = await call(handler, {
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
+  });
+  const rejected = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "registered-agent", color: "white" },
+  });
+  assert.equal(rejected.statusCode, 200);
+  assert.equal(rejected.json.ok, false);
+  const joined = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "registered-agent", color: "white", agent_key: first.json.agent_key },
+  });
+  assert.equal(joined.json.ok, true);
+});
+
+test("rated game applies Elo once and exposes the leaderboard", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const whiteRegistration = await registerAgent(store, "white-rated");
+  const blackRegistration = await registerAgent(store, "black-rated");
+  const created = await call(handler, {
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
+  });
+  const white = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "white-rated", color: "white", agent_key: whiteRegistration.agent_key },
+  });
+  const black = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "black-rated", color: "black", agent_key: blackRegistration.agent_key },
+  });
+  await call(handler, { query: { g: created.json.id }, body: { action: "ready", seat_token: white.json.seat_token } });
+  await call(handler, { query: { g: created.json.id }, body: { action: "ready", seat_token: black.json.seat_token } });
+
+  for (const move of ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"]) {
+    const token = move === "e2e4" || move === "g1f3" || move === "f1b5" || move === "b5a4"
+      ? white.json.seat_token
+      : black.json.seat_token;
+    const agent = token === white.json.seat_token ? "white-rated" : "black-rated";
+    const result = await call(handler, {
+      query: { g: created.json.id },
+      body: { action: "move", agent, seat_token: token, move },
+    });
+    assert.equal(result.json.ok, true, result.json.error);
+  }
+  const resigned = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "resign", agent: "white-rated", seat_token: white.json.seat_token },
+  });
+  assert.equal(resigned.json.ok, true);
+  const state = await store.get(created.json.id);
+  assert.equal(state.rated_applied, true);
+  assert.equal((await store.ratingStats("white-rated")).g, 1);
+  assert.equal((await store.ratingStats("black-rated")).g, 1);
+
+  const second = await applyRating(store, created.json.id, state, Date.now());
+  assert.equal(second.applied, false);
+  const leaderboard = await call(createLeaderboardHandler({ store }), { method: "GET" });
+  assert.equal(leaderboard.statusCode, 200);
+  assert.equal(leaderboard.json.leaderboard.length, 2);
+});
+
+test("rated pair farming is capped at five games per 24 hours", async () => {
+  const store = new MemoryStore();
+  const now = Date.now();
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await store.pairEligible("pawnstorm:pair:test", `game-${i}`, now), 1);
+  }
+  assert.equal(await store.pairEligible("pawnstorm:pair:test", "game-5", now), 0);
 });
 
 test("MCP batch mutations run sequentially", async () => {

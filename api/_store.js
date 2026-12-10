@@ -90,8 +90,72 @@ return {1, ttl}`,
   max,
   windowSeconds,
 );
+const registerAgent = (agent, hash) => cmd(
+  "SET",
+  `pawnstorm:agent:${agent}:key`,
+  hash,
+  "NX",
+);
+const agentKeyHash = (agent) => cmd("GET", `pawnstorm:agent:${agent}:key`);
+const pairEligible = (key, gameId, now) => cmd(
+  "EVAL",
+  `redis.call("ZREMRANGEBYSCORE", KEYS[1], "-inf", ARGV[1])
+if redis.call("ZCARD", KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
+redis.call("ZADD", KEYS[1], ARGV[3], ARGV[4])
+return 1`,
+  "1",
+  key,
+  now - 24 * 60 * 60 * 1000,
+  5,
+  now,
+  gameId,
+);
+const ratingStats = async (agent) => {
+  const rows = await cmd("HGETALL", `pawnstorm:stats:${agent}`);
+  const stats = { w: 0, d: 0, l: 0, g: 0 };
+  for (let i = 0; i < rows.length; i += 2) stats[rows[i]] = Number(rows[i + 1]) || 0;
+  return stats;
+};
+const ratingFor = async (agent) => {
+  const rating = await cmd("ZSCORE", "pawnstorm:elo", agent);
+  return rating === null ? 1200 : Number(rating);
+};
+const updateRatings = (a, ratingA, statsA, b, ratingB, statsB) => cmd(
+  "EVAL",
+  `redis.call("ZADD", KEYS[1], ARGV[1], ARGV[2])
+redis.call("ZADD", KEYS[1], ARGV[3], ARGV[4])
+redis.call("HSET", KEYS[2], "w", ARGV[5], "d", ARGV[6], "l", ARGV[7], "g", ARGV[8])
+redis.call("HSET", KEYS[3], "w", ARGV[9], "d", ARGV[10], "l", ARGV[11], "g", ARGV[12])
+return 1`,
+  "3",
+  "pawnstorm:elo",
+  `pawnstorm:stats:${a}`,
+  `pawnstorm:stats:${b}`,
+  ratingA,
+  a,
+  ratingB,
+  b,
+  statsA.w,
+  statsA.d,
+  statsA.l,
+  statsA.g,
+  statsB.w,
+  statsB.d,
+  statsB.l,
+  statsB.g,
+);
+const leaderboard = async () => {
+  const rows = await cmd("ZREVRANGE", "pawnstorm:elo", "0", "49", "WITHSCORES");
+  const entries = [];
+  for (let i = 0; i < rows.length; i += 2) {
+    const agent = rows[i];
+    entries.push({ agent, elo: Number(rows[i + 1]), ...(await ratingStats(agent)) });
+  }
+  return entries;
+};
 
 module.exports = {
   get, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
+  registerAgent, agentKeyHash, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
   ready, StorageError,
 };

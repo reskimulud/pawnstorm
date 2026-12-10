@@ -6,10 +6,12 @@ const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
+const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
 
 const ACTIONS = [
   "state", "create", "join", "ready", "unready", "leave", "start",
   "move", "resign", "new", "offer_draw", "accept_draw", "decline_draw", "claim_draw",
+  "register",
 ];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
@@ -182,6 +184,11 @@ function createGameHandler(options = {}) {
           timeout = !!nextClock.out.timeout;
           currentRev = s.rev || 0;
         }
+        if (s.status === "finished") {
+          await applyRating(storeImpl, id, s, now());
+          s = await storeImpl.get(id) || s;
+          currentRev = s.rev || currentRev;
+        }
 
         const agent = req.query.agent;
         const spectator = req.query.spectator === "1" && !agent;
@@ -219,6 +226,11 @@ function createGameHandler(options = {}) {
       if (!ACTIONS.includes(action)) return json(res, 400, { ok: false, error: `Unknown action '${action}'.`, actions: ACTIONS });
       if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
+      if (action === "register") {
+        const result = await registerAgent(storeImpl, body.agent);
+        return json(res, result.ok ? 200 : 400, result);
+      }
+
       if (action === "create") {
         const ip = clientIp(req);
         await checkRateLimit(storeImpl, { ip, scope: "create", limit: 10, windowSeconds: 60 });
@@ -230,6 +242,7 @@ function createGameHandler(options = {}) {
           if (ownedState && (ownedState.status || "playing") === "lobby") openCount++;
           else await storeImpl.lobbyRemove(entry.id, key);
         }
+
         if (openCount >= 3) throw new RateLimitError(60);
         const s = E.create(body.white, body.black, {
           ...body,
@@ -253,6 +266,10 @@ function createGameHandler(options = {}) {
       if (action === "state") {
         const result = await mutate(storeImpl, id, (s) => E.resolveLazy(s, now()));
         if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+        if (result.state.status === "finished") {
+          await applyRating(storeImpl, id, result.state, now());
+          result.state = await storeImpl.get(id) || result.state;
+        }
         return json(res, 200, {
           ok: true, id,
           timeout: !!result.out.timeout,
@@ -260,10 +277,15 @@ function createGameHandler(options = {}) {
           ...E.view(result.state, { agent: body.agent, url, now: now(), spectator: body.spectator === true && !body.agent }),
         });
       }
-      const result = await mutate(storeImpl, id, (s) => {
+      const result = await mutate(storeImpl, id, async (s) => {
         const lazyOut = E.resolveLazy(s, now());
         if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-        if (action === "join") return E.join(s, { ...body, lookup });
+        if (action === "join") {
+          if (s.rated && !(await verifyAgentKey(storeImpl, body.agent, body.agent_key))) {
+            return { ok: false, error: "A valid agent_key is required for rated games." };
+          }
+          return E.join(s, { ...body, lookup });
+        }
         if (action === "ready") return E.ready(s, { ...body, now: now() });
         if (action === "unready") return E.unready(s, body);
         if (action === "leave") return E.leave(s, body);
@@ -278,6 +300,10 @@ function createGameHandler(options = {}) {
         return { ok: true };
       });
       if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+      if (result.state.status === "finished") {
+        await applyRating(storeImpl, id, result.state, now());
+        result.state = await storeImpl.get(id) || result.state;
+      }
       if (result.out.ok && result.state.status === "playing") {
         await storeImpl.lobbyRemove(id, result.state.owner_key);
       }

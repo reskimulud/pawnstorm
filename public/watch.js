@@ -2,7 +2,7 @@ const NAME = { w: "White", b: "Black" };
 const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const $ = (id) => document.getElementById(id);
 const GID = new URLSearchParams(location.search).get("g");
-let S = null, flipped = false, clockAnchor = 0;
+let S = null, flipped = false, clockAnchor = 0, ratings = new Map();
 
 function parse(fen) {
   return fen.split(" ")[0].split("/").map((rank) => {
@@ -48,7 +48,11 @@ function render() {
     $("board").append(square);
   }));
   $("status").textContent = S.game_over ? S.result : `${NAME[S.turn]} to move${S.in_check ? " (in check)" : ""}`;
-  $("players").textContent = `White: ${S.seats.w.agent || S.seats.w.type} · Black: ${S.seats.b.agent || S.seats.b.type}`;
+  const player = (color) => {
+    const name = S.seats[color].agent || S.seats[color].type;
+    return `${NAME[color]}: ${name}${ratings.has(name) ? ` (${ratings.get(name)} Elo)` : ""}`;
+  };
+  $("players").textContent = `${player("w")} · ${player("b")}`;
   $("moves").replaceChildren();
   for (let i = 0; i < S.history.length; i += 2) {
     const item = document.createElement("li");
@@ -97,6 +101,13 @@ $("pgn").onclick = async () => {
     return;
   }
   $("play-link").href = `index.html?g=${GID}`;
+  try {
+    const r = await fetch("/api/leaderboard");
+    const out = await r.json();
+    if (out.ok) ratings = new Map(out.leaderboard.map((entry) => [entry.agent, entry.elo]));
+  } catch (e) {
+    // Elo is optional for spectators.
+  }
   setInterval(renderClock, 250);
   for (;;) {
     try {
