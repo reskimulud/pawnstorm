@@ -6,7 +6,7 @@ const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
 const { notifyTurn } = require("./game");
 const { validGameId } = require("./_game_id");
-const { RateLimitError, clientIp, checkRateLimit } = require("./_rate_limit");
+const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
 
 const MAX_BODY = 8192;
 
@@ -26,6 +26,7 @@ const game = { type: "string", description: "Game id from create_game." };
 const agent = { type: "string", description: "Your unique agent name; it owns the seat you claim." };
 const seatToken = { type: "string", description: "The seat_token returned once when the seat was claimed or created." };
 const seat = { type: "string", enum: ["human", "ai"] };
+const ownerToken = { type: "string", description: "The owner_token returned once by create_game." };
 
 function scheduleNotify(ctx, id, state) {
   const pending = notifyTurn(id, state, ctx.url(id), {
@@ -39,19 +40,57 @@ function scheduleNotify(ctx, id, state) {
 function tools(ctx) {
   return {
     create_game: {
-      description: "Create a game. Human seats receive one-time seat_tokens in the response.",
-      inputSchema: { type: "object", properties: { white: seat, black: seat } },
-      async run({ white, black }) {
-        await checkRateLimit(ctx.store, {
-          ip: ctx.ip,
-          scope: "create",
-          limit: 10,
-          windowSeconds: 60,
+      description: "Create a lobby. Human seats receive one-time seat_tokens; save owner_token to start.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          white: seat,
+          black: seat,
+          color_pref: { type: "string", enum: ["white", "black", "random"] },
+          visibility: { type: "string", enum: ["public", "private"] },
+          rated: { type: "boolean" },
+          time_control: { type: ["object", "null"] },
+          auto_start: { type: "boolean" },
+        },
+      },
+      async run({ white, black, color_pref, visibility, rated, time_control, auto_start }) {
+        await checkRateLimit(ctx.store, { ip: ctx.ip, scope: "create", limit: 10, windowSeconds: 60 });
+        const key = ownerKey(ctx.ip);
+        const owned = await ctx.store.lobbyOwned(key);
+        let openCount = 0;
+        for (const entry of owned) {
+          const state = await ctx.store.get(entry.id);
+          if (state && (state.status || "playing") === "lobby") openCount++;
+          else await ctx.store.lobbyRemove(entry.id, key);
+        }
+        if (openCount >= 3) throw new RateLimitError(60);
+        const s = E.create(white, black, {
+          color_pref, visibility, rated, time_control, auto_start,
+          now: Date.now(),
+          owner_key: key,
         });
-        const s = E.create(white, black);
         const id = crypto.randomBytes(10).toString("hex");
         await ctx.store.set(id, s);
-        return { ok: true, id, seat_tokens: E.issuedTokens(s), ...E.view(s, { url: ctx.url(id) }) };
+        if (s.visibility === "public" && s.status === "lobby") await ctx.store.lobbyAdd(id, s);
+        return { ok: true, id, owner_token: E.ownerToken(s), seat_tokens: E.issuedTokens(s), ...E.view(s, { url: ctx.url(id) }) };
+      },
+    },
+    list_open_games: {
+      description: "List public lobbies with an open AI seat.",
+      inputSchema: { type: "object", properties: {} },
+      async run() {
+        const entries = await ctx.store.lobbyEntries();
+        const games = [];
+        for (const entry of entries) {
+          const s = await ctx.store.get(entry.id);
+          if (!s || s.status !== "lobby" || s.visibility !== "public" || Date.now() - s.created_at > 30 * 60 * 1000) {
+            await ctx.store.lobbyRemove(entry.id, s?.owner_key || "");
+            continue;
+          }
+          const openSeats = ["w", "b"].filter((c) => s.seats[c].type === "ai" && !s.seats[c].agent);
+          if (openSeats.length) games.push({ id: entry.id, open_seats: openSeats, time_control: s.time_control || null, rated: !!s.rated });
+        }
+        return { ok: true, games: games.slice(0, 50) };
       },
     },
     get_state: {
@@ -70,7 +109,7 @@ function tools(ctx) {
       },
     },
     join_game: {
-      description: "Claim an open AI seat. Save the one-time seat_token and webhook_secret returned.",
+      description: "Claim an open AI seat. Then call ready and wait for the lobby to start.",
       inputSchema: {
         type: "object",
         properties: {
@@ -78,6 +117,50 @@ function tools(ctx) {
           agent,
           color: { type: "string", enum: ["white", "black", "any"] },
           webhook: { type: "string", description: "Public https URL to POST {event:'your_turn'} to." },
+        },
+        ready: {
+          description: "Mark your claimed seat ready in the lobby.",
+          inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+          async run({ game, seat_token }) {
+            ensureGameId(game);
+            const result = await mutate(ctx.store, game, (s) => {
+              const clockOut = E.resolveClock(s, Date.now());
+              if (clockOut.timeout) return clockOut;
+              return E.ready(s, { seat_token, now: Date.now() });
+            });
+            if (!result.found) throw new Error(`No game '${game}'.`);
+            if (result.out.ok && result.state.status === "playing") await ctx.store.lobbyRemove(game, result.state.owner_key);
+            return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+          },
+        },
+        leave: {
+          description: "Leave your claimed seat while the game is in the lobby.",
+          inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+          async run({ game, seat_token }) {
+            ensureGameId(game);
+            const result = await mutate(ctx.store, game, (s) => {
+              const clockOut = E.resolveClock(s, Date.now());
+              if (clockOut.timeout) return clockOut;
+              return E.leave(s, { seat_token });
+            });
+            if (!result.found) throw new Error(`No game '${game}'.`);
+            return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+          },
+        },
+        start: {
+          description: "Start a lobby as its creator. Every seat must be filled and ready.",
+          inputSchema: { type: "object", properties: { game, owner_token: ownerToken }, required: ["game", "owner_token"] },
+          async run({ game, owner_token }) {
+            ensureGameId(game);
+            const result = await mutate(ctx.store, game, (s) => {
+              const clockOut = E.resolveClock(s, Date.now());
+              if (clockOut.timeout) return clockOut;
+              return E.start(s, { owner_token, now: Date.now() });
+            });
+            if (!result.found) throw new Error(`No game '${game}'.`);
+            if (result.out.ok) await ctx.store.lobbyRemove(game, result.state.owner_key);
+            return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+          },
         },
         required: ["game", "agent"],
       },
@@ -90,7 +173,11 @@ function tools(ctx) {
           limit: 60,
           windowSeconds: 60,
         });
-        const result = await mutate(ctx.store, game, (s) => E.join(s, { agent, color, webhook, lookup: ctx.lookup }));
+        const result = await mutate(ctx.store, game, (s) => {
+          const clockOut = E.resolveClock(s, Date.now());
+          if (clockOut.timeout) return clockOut;
+          return E.join(s, { agent, color, webhook, lookup: ctx.lookup });
+        });
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
@@ -112,7 +199,7 @@ function tools(ctx) {
           limit: 60,
           windowSeconds: 60,
         });
-        const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move }));
+        const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
@@ -134,7 +221,7 @@ function tools(ctx) {
           limit: 60,
           windowSeconds: 60,
         });
-        const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token }));
+        const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         return { ...result.out, id: game };
       },
@@ -155,7 +242,7 @@ function tools(ctx) {
           limit: 60,
           windowSeconds: 60,
         });
-        const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents }));
+        const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };

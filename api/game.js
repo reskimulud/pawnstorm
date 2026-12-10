@@ -5,9 +5,9 @@ const E = require("./_engine");
 const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
 const { validGameId } = require("./_game_id");
-const { RateLimitError, clientIp, checkRateLimit } = require("./_rate_limit");
+const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
 
-const ACTIONS = ["state", "create", "join", "move", "resign", "new"];
+const ACTIONS = ["state", "create", "join", "ready", "unready", "leave", "start", "move", "resign", "new"];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
 const POLL_INTERVAL = 1000;
@@ -48,6 +48,7 @@ function position(id, v) {
     v.you_are ? `You: ${v.you_are}${v.my_turn ? " — YOUR TURN" : " — waiting"}` : "",
     `Rev: ${v.rev}`,
     `Ply: ${v.ply}`,
+    v.clock ? `Clock: white=${Math.max(0, Math.ceil(v.clock.w_ms / 1000))}s black=${Math.max(0, Math.ceil(v.clock.b_ms / 1000))}s` : "",
     `Moves: ${v.history_pairs.join(" ") || "-"}`,
     `FEN: ${v.fen}`,
     "",
@@ -66,12 +67,18 @@ function instructions(id, v, url) {
     `Base URL (use it exactly): ${url}`,
     "",
     "HOW TO PLAY",
-    `1. Claim a seat:  POST ${url}  {"action":"join","agent":"<your name>","color":"black"}`,
+    `1. Create or join a lobby: POST ${url}  {"action":"create","white":"human","black":"ai","visibility":"public"}`,
+    `   Or choose a public game from GET ${origin(url)}/api/lobby.`,
+    `2. Claim a seat:  POST ${url}  {"action":"join","agent":"<your name>","color":"black"}`,
     "   Save the returned seat_token and webhook_secret immediately; each is shown once.",
     '   Optional: add "webhook":"https://your-endpoint" (public https only).',
-    `2. Move:          POST ${url}  {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3"}`,
+    `3. Ready:         POST ${url}  {"action":"ready","seat_token":"<saved token>"}`,
+    "   With auto_start, play begins when every seat is filled and ready.",
+    `4. Move:          POST ${url}  {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3"}`,
     "   SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q). Illegal move answers ok:false plus legal_moves.",
-    `3. Resign:        POST ${url}  {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
+    `5. Resign:        POST ${url}  {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
+    "   If a clock is present, the server checks it on every request and long-poll deadline.",
+    "   A timeout ends the game; the response carries timeout:true.",
     "",
     'Every response carries "next": the exact next call and why.',
     '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
@@ -91,6 +98,8 @@ function instructions(id, v, url) {
     position(id, v),
   ].join("\n");
 }
+
+const origin = (url) => new URL(url).origin;
 
 async function notifyTurn(id, s, url, options = {}) {
   try {
@@ -139,6 +148,7 @@ function createGameHandler(options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const lookup = options.lookup;
   const sleepImpl = options.sleep || sleep;
+  const now = options.now || Date.now;
 
   return async (req, res) => {
     cors(res);
@@ -166,17 +176,45 @@ function createGameHandler(options = {}) {
         });
 
         let rev = await storeImpl.getRev(id);
+        let deadline = await storeImpl.getDeadline(id);
         let s = null;
         if (rev === null) {
           s = await storeImpl.get(id);
           if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
           rev = s.rev || 0;
         }
-        const until = Date.now() + wait * 1000;
-        while (since !== null && wait > 0 && rev <= since && Date.now() < until) {
-          await sleepImpl(POLL_INTERVAL);
+        if (since === null && matchesEtag(req.headers["if-none-match"], rev)) {
+          res.setHeader("ETag", etag(rev));
+          res.statusCode = 304;
+          return res.end();
+        }
+        let timeout = false;
+        let currentRev = rev;
+        if (deadline !== null) {
+          const clockResult = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+          s = clockResult.state;
+          timeout = !!clockResult.out.timeout;
+          currentRev = s.rev || currentRev;
+        }
+        const until = now() + wait * 1000;
+        while (!timeout && since !== null && wait > 0 && currentRev <= since && now() < until) {
+          const pollNow = now();
+          const deadlineWait = deadline === null ? POLL_INTERVAL : Math.max(0, deadline - pollNow);
+          const sleepFor = Math.min(POLL_INTERVAL, deadlineWait, Math.max(0, until - now()));
+          await sleepImpl(sleepFor);
           rev = await storeImpl.getRev(id);
-          if (rev === null) rev = since;
+          if (rev === null) rev = currentRev;
+          if (rev > currentRev) {
+            currentRev = rev;
+            break;
+          }
+          if (deadline !== null && now() >= deadline) {
+            const nextClock = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+            s = nextClock.state;
+            timeout = !!nextClock.out.timeout;
+            currentRev = s.rev || currentRev;
+            deadline = await storeImpl.getDeadline(id);
+          }
         }
 
         if (matchesEtag(req.headers["if-none-match"], rev)) {
@@ -188,14 +226,14 @@ function createGameHandler(options = {}) {
         if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
 
         const agent = req.query.agent;
-        const v = E.view(s, { agent, url });
+        const v = E.view(s, { agent, url, now: now() });
         const format = req.query.format;
         res.setHeader("ETag", etag(rev));
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
         }
-        return json(res, 200, { ok: true, id, changed: since === null ? true : rev > since, ...v });
+        return json(res, 200, { ok: true, id, changed: since === null ? true : currentRev > since, timeout, ...v });
       }
 
       if (req.method !== "POST") {
@@ -214,13 +252,29 @@ function createGameHandler(options = {}) {
       if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
       if (action === "create") {
-        await checkRateLimit(storeImpl, { ip: clientIp(req), scope: "create", limit: 10, windowSeconds: 60 });
-        const s = E.create(body.white, body.black);
+        const ip = clientIp(req);
+        await checkRateLimit(storeImpl, { ip, scope: "create", limit: 10, windowSeconds: 60 });
+        const key = ownerKey(ip);
+        const owned = await storeImpl.lobbyOwned(key);
+        let openCount = 0;
+        for (const entry of owned) {
+          const ownedState = await storeImpl.get(entry.id);
+          if (ownedState && (ownedState.status || "playing") === "lobby") openCount++;
+          else await storeImpl.lobbyRemove(entry.id, key);
+        }
+        if (openCount >= 3) throw new RateLimitError(60);
+        const s = E.create(body.white, body.black, {
+          ...body,
+          now: now(),
+          owner_key: key,
+        });
         const gid = crypto.randomBytes(10).toString("hex");
         await storeImpl.set(gid, s);
+        if (s.visibility === "public" && s.status === "lobby") await storeImpl.lobbyAdd(gid, s);
         return json(res, 200, {
           ok: true,
           id: gid,
+          owner_token: E.ownerToken(s),
           seat_tokens: E.issuedTokens(s),
           ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}` }),
         });
@@ -238,24 +292,33 @@ function createGameHandler(options = {}) {
         });
       }
       if (action === "state") {
-        const s = await storeImpl.get(id);
-        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-        return json(res, 200, { ok: true, id, ...E.view(s, { agent: body.agent, url }) });
+        const result = await mutate(storeImpl, id, (s) => E.resolveClock(s, now()));
+        if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+        return json(res, 200, { ok: true, id, timeout: !!result.out.timeout, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
       }
       const result = await mutate(storeImpl, id, (s) => {
+        const clockOut = E.resolveClock(s, now());
+        if (clockOut.timeout) return clockOut;
         if (action === "join") return E.join(s, { ...body, lookup });
-        if (action === "move") return E.makeMove(s, body);
-        if (action === "resign") return E.resign(s, body);
-        if (action === "new") return E.newGame(s, body);
+        if (action === "ready") return E.ready(s, { ...body, now: now() });
+        if (action === "unready") return E.unready(s, body);
+        if (action === "leave") return E.leave(s, body);
+        if (action === "start") return E.start(s, { ...body, now: now() });
+        if (action === "move") return E.makeMove(s, { ...body, now: now() });
+        if (action === "resign") return E.resign(s, { ...body, now: now() });
+        if (action === "new") return E.newGame(s, { ...body, now: now() });
         return { ok: true };
       });
       if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+      if (result.out.ok && result.state.status === "playing") {
+        await storeImpl.lobbyRemove(id, result.state.owner_key);
+      }
       if (result.out.ok && ["move", "join", "new"].includes(action)) {
         const pending = notifyTurn(id, result.state, url, { fetchImpl, lookup });
         if (waitUntilImpl) waitUntilImpl(pending);
         else pending.catch(() => {});
       }
-      return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url }) });
+      return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });
       if (e instanceof RateLimitError) {

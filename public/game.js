@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 
 let GID = new URLSearchParams(location.search).get("g");
 let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0, promo = null, gameEtag = null;
+let clockAnchor = 0;
 
 const tokenKey = (id) => `pawnstorm:seat:${id}`;
 function storedTokens() {
@@ -23,6 +24,10 @@ function seatToken(color) {
 function anySeatToken() {
   return seatToken("w") || seatToken("b");
 }
+function ownerToken() {
+  if (!GID) return null;
+  return localStorage.getItem(`pawnstorm:owner:${GID}`);
+}
 
 function flash(text) {
   flashText = text;
@@ -32,7 +37,12 @@ function flash(text) {
 
 const show = (out) => {
   if (out && out.error) flash(out.error);
-  if (out && out.fen) { S = out; selected = null; render(); }
+  if (out && out.fen) {
+    S = out;
+    clockAnchor = Date.now();
+    selected = null;
+    render();
+  }
   return out;
 };
 
@@ -42,6 +52,8 @@ async function post(body) {
   const payload = { ...body };
   if (!payload.seat_token && payload.action === "move" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
   if (!payload.seat_token && payload.action === "resign" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
+  if (!payload.seat_token && ["ready", "unready", "leave"].includes(payload.action)) payload.seat_token = anySeatToken();
+  if (!payload.owner_token && payload.action === "start") payload.owner_token = ownerToken();
   if (!payload.seat_token && payload.action === "new") payload.seat_token = anySeatToken();
   try {
     const r = await fetch(`/api/game?g=${GID || ""}`, {
@@ -51,6 +63,7 @@ async function post(body) {
     if (payload.action === "create" && out.id) { GID = out.id; history.replaceState(null, "", "?g=" + GID); }
     if (out.seat_tokens) saveTokens(out.seat_tokens);
     if (out.seat_token && out.you_play) saveTokens({ [out.you_play]: out.seat_token });
+    if (out.owner_token) localStorage.setItem(`pawnstorm:owner:${GID}`, out.owner_token);
     if (out.fen) version++;
     return show(out);
   } catch (e) {
@@ -59,7 +72,7 @@ async function post(body) {
 }
 
 /* Cheap fingerprint: rerender only when the game actually moved or seats changed. */
-const sig = (s) => s && [s.rev, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.b.type, s.seats.b.agent].join("|");
+const sig = (s) => s && [s.rev, s.status, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.w.ready, s.seats.b.type, s.seats.b.agent, s.seats.b.ready].join("|");
 
 async function pull() {
   if (!GID || busy) return;
@@ -92,10 +105,25 @@ function parse(fen) {
 
 function status() {
   if (!S) return "Connecting…";
+  if (S.status === "lobby") return "Waiting in lobby.";
   if (S.game_over) return S.result;
   const seat = S.seats[S.turn];
   const who = seat.type === "human" ? "human" : `AI${seat.agent ? " (" + seat.agent + ")" : ""}`;
   return `${NAME[S.turn]} to move, ${who}${S.in_check ? ", in check" : ""}.`;
+}
+
+function formatClock(ms) {
+  const safe = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function renderClock() {
+  $("clock-card").hidden = !S?.clock;
+  if (!S?.clock) return;
+  const elapsed = S.clock.running ? Date.now() - clockAnchor : 0;
+  $("clock").textContent = `White ${formatClock(S.clock.w_ms - (S.turn === "w" ? elapsed : 0))} · Black ${formatClock(S.clock.b_ms - (S.turn === "b" ? elapsed : 0))}`;
 }
 
 function render() {
@@ -126,6 +154,11 @@ function render() {
   }));
 
   $("status").textContent = flashText || status();
+  renderClock();
+  $("lobby-panel").hidden = !S || S.status !== "lobby";
+  if (S && S.status === "lobby") {
+    $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");
+  }
   $("promo").hidden = !promo;
   $("sw").value = S ? S.seats.w.type : "human";
   $("sb").value = S ? S.seats.b.type : "ai";
@@ -215,6 +248,10 @@ $("sb").onchange = (e) => changeSeats(e, S ? S.seats.w.type : "human", e.target.
 $("new").onclick = () => setSeats(S ? S.seats.w.type : "human", S ? S.seats.b.type : "ai");
 $("rematch").onclick = () => post({ action: "new", keep_agents: true });
 $("res").onclick = () => post({ action: "resign" });
+$("ready").onclick = () => post({ action: "ready" });
+$("unready").onclick = () => post({ action: "unready" });
+$("leave").onclick = () => post({ action: "leave" });
+$("start").onclick = () => post({ action: "start" });
 $("copy").onclick = async () => {
   const url = `${location.origin}/api/game?g=${GID}&format=agent`;
   try { await navigator.clipboard.writeText(url); flash("Copied: " + url); }
@@ -243,6 +280,7 @@ document.querySelectorAll("#promo button").forEach((b) => {
   else show(await post({ action: "create", white: "human", black: "ai" }));
   render();
   $("mcp").textContent = registerWebMCP() ? "WebMCP tools are live." : "Tools are on the HTTP API; WebMCP is not detected here.";
+  setInterval(renderClock, 250);
   for (;;) {
     if (document.hidden || busy || !GID) await new Promise((r) => setTimeout(r, 300));
     else await pull();

@@ -3,11 +3,12 @@ const test = require("node:test");
 const E = require("../api/_engine");
 const { createGameHandler } = require("../api/game");
 const { createMcpHandler } = require("../api/mcp");
+const { createLobbyHandler } = require("../api/lobby");
 
 class MemoryStore {
   constructor() {
     this.values = new Map();
-    this.calls = { get: 0, getRev: 0, limit: 0 };
+    this.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
   }
 
   ready() {
@@ -26,9 +27,20 @@ class MemoryStore {
     return value === undefined ? null : Number(value);
   }
 
+  async getDeadline(id) {
+    this.calls.getDeadline++;
+    const value = this.values.get(`pawnstorm:${id}:deadline`);
+    return value === undefined ? null : Number(value);
+  }
+
   async set(id, state) {
     this.values.set(String(id), JSON.parse(JSON.stringify(state)));
     this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
+    const deadline = state.clock?.running
+      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
+      : null;
+    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
+    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
   }
 
   async cas(id, state, expectedRev) {
@@ -36,6 +48,11 @@ class MemoryStore {
     if (!current || (current.rev || 0) !== expectedRev) return false;
     this.values.set(String(id), JSON.parse(JSON.stringify(state)));
     this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
+    const deadline = state.clock?.running
+      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
+      : null;
+    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
+    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
     return true;
   }
 
@@ -50,6 +67,30 @@ class MemoryStore {
     this.values.set(key, record);
     const ttl = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
     return [record.count <= max ? 1 : 0, ttl];
+  }
+  async lobbyAdd(id, state) {
+    const entries = this.values.get("pawnstorm:lobby") || new Map();
+    entries.set(id, state.created_at);
+    this.values.set("pawnstorm:lobby", entries);
+    if (state.owner_key) {
+      const owned = this.values.get(`pawnstorm:lobby:owner:${state.owner_key}`) || new Map();
+      owned.set(id, state.created_at);
+      this.values.set(`pawnstorm:lobby:owner:${state.owner_key}`, owned);
+    }
+  }
+
+  async lobbyRemove(id, ownerKey) {
+    this.values.get("pawnstorm:lobby")?.delete(id);
+    if (ownerKey) this.values.get(`pawnstorm:lobby:owner:${ownerKey}`)?.delete(id);
+  }
+
+  async lobbyEntries() {
+    return [...(this.values.get("pawnstorm:lobby") || new Map()).entries()].map(([id, created_at]) => ({ id, created_at }));
+  }
+
+  async lobbyOwned(ownerKey) {
+    return [...(this.values.get(`pawnstorm:lobby:owner:${ownerKey}`) || new Map()).entries()]
+      .map(([id, created_at]) => ({ id, created_at }));
   }
 }
 
@@ -80,9 +121,15 @@ async function call(handler, { method = "POST", query = {}, body, headers = {} }
 }
 
 async function createGame(handler, white = "human", black = "ai") {
-  const out = await call(handler, { body: { action: "create", white, black } });
+  const out = await call(handler, { body: { action: "create", white, black, color_pref: "white" } });
   assert.equal(out.statusCode, 200);
   return out.json;
+}
+
+function playingState(white = "human", black = "ai") {
+  const s = E.create(white, black, { color_pref: "white" });
+  s.status = "playing";
+  return s;
 }
 
 async function join(handler, id, agent, color) {
@@ -93,7 +140,7 @@ async function join(handler, id, agent, color) {
 }
 
 test("AI vs AI game reaches checkmate", async () => {
-  const s = E.create("ai", "ai");
+  const s = playingState("ai", "ai");
   const white = await E.join(s, { agent: "white-ai", color: "white" });
   const black = await E.join(s, { agent: "black-ai", color: "black" });
   for (const [agent, token, move] of [
@@ -112,7 +159,7 @@ test("AI vs AI game reaches checkmate", async () => {
 });
 
 test("illegal moves and wrong-turn moves are rejected", async () => {
-  const s = E.create("ai", "ai");
+  const s = playingState("ai", "ai");
   const white = await E.join(s, { agent: "white-ai", color: "white" });
   const black = await E.join(s, { agent: "black-ai", color: "black" });
   assert.equal(E.makeMove(s, { agent: "white-ai", seat_token: white.seat_token, move: "e2e5" }).ok, false);
@@ -121,7 +168,7 @@ test("illegal moves and wrong-turn moves are rejected", async () => {
 });
 
 test("duplicate joins and invalid agent names are rejected", async () => {
-  const s = E.create("ai", "ai");
+  const s = playingState("ai", "ai");
   assert.equal((await E.join(s, { agent: "valid_agent", color: "white" })).ok, true);
   assert.equal((await E.join(s, { agent: "valid_agent", color: "black" })).ok, false);
   assert.equal((await E.join(s, { agent: "human", color: "black" })).ok, false);
@@ -129,18 +176,18 @@ test("duplicate joins and invalid agent names are rejected", async () => {
 });
 
 test("wrong or missing seat tokens are rejected for move, resign, and new", () => {
-  const moveState = E.create("human", "ai");
+  const moveState = playingState("human", "ai");
   const moveToken = E.issuedTokens(moveState).w;
   assert.equal(E.makeMove(moveState, { seat_token: "bad", move: "e2e4" }).ok, false);
   assert.equal(E.makeMove(moveState, { move: "e2e4" }).ok, false);
   assert.equal(E.makeMove(moveState, { seat_token: moveToken, move: "e2e4" }).ok, true);
 
-  const resignState = E.create("human", "ai");
+  const resignState = playingState("human", "ai");
   assert.equal(E.resign(resignState, { seat_token: "bad" }).ok, false);
   assert.equal(E.resign(resignState, {}).ok, false);
   assert.equal(E.resign(resignState, { seat_token: E.issuedTokens(resignState).w }).ok, true);
 
-  const newState = E.create("human", "ai");
+  const newState = playingState("human", "ai");
   const token = E.issuedTokens(newState).w;
   assert.equal(E.newGame(newState, { seat_token: "bad" }).ok, false);
   assert.equal(E.newGame(newState, {}).ok, false);
@@ -148,7 +195,7 @@ test("wrong or missing seat tokens are rejected for move, resign, and new", () =
 });
 
 test("seat credentials never appear in public views", async () => {
-  const s = E.create("human", "ai");
+  const s = playingState("human", "ai");
   const tokens = E.issuedTokens(s);
   const view = E.view(s);
   assert.equal(JSON.stringify(view).includes(tokens.w), false);
@@ -163,6 +210,8 @@ test("concurrent moves allow only one winner", async () => {
   const created = await createGame(handler, "ai", "ai");
   const white = await join(handler, created.id, "white-ai", "white");
   const black = await join(handler, created.id, "black-ai", "black");
+  await call(handler, { query: { g: created.id }, body: { action: "ready", seat_token: white.seat_token } });
+  await call(handler, { query: { g: created.id }, body: { action: "ready", seat_token: black.seat_token } });
   const [first, second] = await Promise.all([
     call(handler, { query: { g: created.id }, body: { action: "move", agent: "white-ai", seat_token: white.seat_token, move: "e2e4" } }),
     call(handler, { query: { g: created.id }, body: { action: "move", agent: "white-ai", seat_token: white.seat_token, move: "d2d4" } }),
@@ -186,6 +235,9 @@ test("persistent CAS failure returns conflict", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const created = await createGame(handler, "ai", "ai");
   const joined = await join(handler, created.id, "agent", "white");
+  await call(handler, { query: { g: created.id }, body: { action: "ready", seat_token: joined.seat_token } });
+  const black = await join(handler, created.id, "black", "black");
+  await call(handler, { query: { g: created.id }, body: { action: "ready", seat_token: black.seat_token } });
   store.failCas = true;
   const result = await call(handler, {
     query: { g: created.id },
@@ -200,22 +252,27 @@ test("resign and new wake revision-based long polls", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const created = await createGame(handler, "human", "ai");
   const token = created.seat_tokens.w;
+  await call(handler, { query: { g: created.id }, body: { action: "ready", seat_token: token } });
+  const ai = await join(handler, created.id, "ai-agent", "black");
+  await call(handler, { query: { g: created.id }, body: { action: "ready", seat_token: ai.seat_token } });
+  await call(handler, { query: { g: created.id }, body: { action: "start", owner_token: created.owner_token } });
+  const startedRev = (await store.get(created.id)).rev;
 
-  const resignPoll = call(handler, { method: "GET", query: { g: created.id, since: "0", wait: "1" } });
+  const resignPoll = call(handler, { method: "GET", query: { g: created.id, since: String(startedRev), wait: "1" } });
   await new Promise((resolve) => setTimeout(resolve, 50));
   const resigned = await call(handler, { query: { g: created.id }, body: { action: "resign", seat_token: token } });
   assert.equal(resigned.json.ok, true);
   const resignResult = await resignPoll;
   assert.equal(resignResult.json.changed, true);
-  assert.equal(resignResult.json.rev, 1);
+  assert.equal(resignResult.json.rev, startedRev + 1);
 
-  const newPoll = call(handler, { method: "GET", query: { g: created.id, since: "1", wait: "1" } });
+  const newPoll = call(handler, { method: "GET", query: { g: created.id, since: String(startedRev + 1), wait: "1" } });
   await new Promise((resolve) => setTimeout(resolve, 50));
   const renewed = await call(handler, { query: { g: created.id }, body: { action: "new", seat_token: token, white: "human", black: "ai" } });
   assert.equal(renewed.json.ok, true);
   const newResult = await newPoll;
   assert.equal(newResult.json.changed, true);
-  assert.equal(newResult.json.rev, 2);
+  assert.equal(newResult.json.rev, startedRev + 2);
 });
 
 test("invalid JSON and oversized bodies return 400", async () => {
@@ -225,6 +282,67 @@ test("invalid JSON and oversized bodies return 400", async () => {
   assert.equal(invalid.statusCode, 400);
   const oversized = await call(handler, { body: " ".repeat(8193) });
   assert.equal(oversized.statusCode, 400);
+});
+
+test("lobby flow creates, joins, readies, and auto starts", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.20" },
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", auto_start: true },
+  });
+  assert.equal(created.statusCode, 200);
+  assert.equal(created.json.status, "lobby");
+
+  const white = await join(handler, created.json.id, "white-ai", "white");
+  const black = await join(handler, created.json.id, "black-ai", "black");
+  await call(handler, { query: { g: created.json.id }, body: { action: "ready", seat_token: white.seat_token } });
+  const finalReady = await call(handler, { query: { g: created.json.id }, body: { action: "ready", seat_token: black.seat_token } });
+  assert.equal(finalReady.json.ok, true);
+  assert.equal(finalReady.json.started, true);
+  assert.equal(finalReady.json.status, "playing");
+
+  const lobby = await call(createLobbyHandler({ store }), { method: "GET" });
+  assert.equal(lobby.statusCode, 200);
+  assert.equal(lobby.json.games.length, 0);
+});
+
+test("two agents cannot claim the same lobby seat", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await createGame(handler, "ai", "ai");
+  const [first, second] = await Promise.all([
+    call(handler, { query: { g: created.id }, body: { action: "join", agent: "one", color: "white" } }),
+    call(handler, { query: { g: created.id }, body: { action: "join", agent: "two", color: "white" } }),
+  ]);
+  assert.equal([first.json.ok, second.json.ok].filter(Boolean).length, 1);
+});
+
+test("public lobby count is capped per IP and private lobbies stay out of the list", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const headers = { "x-forwarded-for": "203.0.113.30" };
+  for (let i = 0; i < 3; i++) {
+    const result = await call(handler, {
+      headers,
+      body: { action: "create", white: "ai", black: "ai", visibility: "public" },
+    });
+    assert.equal(result.statusCode, 200);
+  }
+  const limited = await call(handler, {
+    headers,
+    body: { action: "create", white: "ai", black: "ai", visibility: "public" },
+  });
+  assert.equal(limited.statusCode, 429);
+
+  const privateGame = await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.31" },
+    body: { action: "create", white: "ai", black: "ai", visibility: "private" },
+  });
+  assert.equal(privateGame.statusCode, 200);
+  const lobby = await call(createLobbyHandler({ store }), { method: "GET" });
+  assert.equal(lobby.json.games.length, 3);
+  assert.equal(lobby.json.games.some((game) => game.id === privateGame.json.id), false);
 });
 
 test("new game ids are 20 hex characters and legacy ids remain readable", async () => {
@@ -245,6 +363,7 @@ test("new game ids are 20 hex characters and legacy ids remain readable", async 
 
 test("create requests are rate limited with Retry-After", async () => {
   const store = new MemoryStore();
+  store.lobbyOwned = async () => [];
   const handler = createGameHandler({ store, waitUntil: () => {} });
   for (let i = 0; i < 10; i++) {
     const result = await call(handler, {
@@ -263,6 +382,78 @@ test("create requests are rate limited with Retry-After", async () => {
   assert.equal(limited.json.retry_after_s, 60);
 });
 
+test("legacy game without status remains playable", async () => {
+  const s = E.create("ai", "ai");
+  delete s.status;
+  const white = await E.join(s, { agent: "white-ai", color: "white" });
+  const black = await E.join(s, { agent: "black-ai", color: "black" });
+  assert.equal(E.makeMove(s, { agent: "white-ai", seat_token: white.seat_token, move: "e2e4" }).ok, true);
+  assert.equal(E.makeMove(s, { agent: "black-ai", seat_token: black.seat_token, move: "e7e5" }).ok, true);
+});
+
+test("clock timeout ends a game lazily with the grace period", () => {
+  const s = E.create("ai", "ai", {
+    time_control: { base_ms: 1000, inc_ms: 0 },
+    now: 1000,
+  });
+  s.status = "playing";
+  assert.equal(E.resolveClock(s, 2499).timeout, false);
+  const result = E.resolveClock(s, 2500);
+  assert.equal(result.timeout, true);
+  assert.equal(s.status, "finished");
+  assert.equal(s.timed_out, "w");
+  assert.equal(s.clock.running, false);
+  assert.equal(result.result, "White lost on time. Black wins.");
+});
+
+test("clock increment applies after a move and no clock stays unchanged", async () => {
+  const timed = E.create("ai", "ai", {
+    time_control: { base_ms: 1000, inc_ms: 100 },
+    now: 1000,
+  });
+  timed.status = "playing";
+  const white = await E.join(timed, { agent: "white-ai", color: "white" });
+  const move = E.makeMove(timed, { agent: "white-ai", seat_token: white.seat_token, move: "e2e4", now: 1200 });
+  assert.equal(move.ok, true);
+  assert.equal(timed.clock.w_ms, 1100);
+  assert.equal(timed.clock.b_ms, 1000);
+  assert.equal(timed.clock.turn_started_at, 1200);
+
+  const untimed = E.create("human", "ai", { time_control: null, now: 1000 });
+  untimed.status = "playing";
+  assert.equal(E.resolveClock(untimed, 1000000).timeout, false);
+  assert.equal(untimed.clock, undefined);
+});
+
+test("long-poll wakes at the current player's clock deadline", async () => {
+  const store = new MemoryStore();
+  const state = E.create("ai", "ai", {
+    time_control: { base_ms: 2000, inc_ms: 0 },
+    now: 1000,
+  });
+  state.status = "playing";
+  await store.set("abcdef12", state);
+  let fakeNow = 1000;
+  const sleeps = [];
+  const handler = createGameHandler({
+    store,
+    waitUntil: () => {},
+    now: () => fakeNow,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      fakeNow += ms;
+    },
+  });
+  const result = await call(handler, {
+    method: "GET",
+    query: { g: "abcdef12", since: "0", wait: "6" },
+  });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.json.timeout, true);
+  assert.equal(result.json.changed, true);
+  assert.deepEqual(sleeps, [1000, 1000, 500]);
+});
+
 test("long-poll reads only revision keys until a change arrives", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({
@@ -276,7 +467,7 @@ test("long-poll reads only revision keys until a change arrives", async () => {
     },
   });
   await store.set("abcdef12", E.create("human", "ai"));
-  store.calls = { get: 0, getRev: 0, limit: 0 };
+  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
 
   const result = await call(handler, {
     method: "GET",
@@ -293,14 +484,14 @@ test("GET supports ETag and returns 304 without loading state", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const created = await createGame(handler);
-  store.calls = { get: 0, getRev: 0, limit: 0 };
+  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
 
   const first = await call(handler, { method: "GET", query: { g: created.id } });
   assert.equal(first.statusCode, 200);
   assert.equal(first.headers.etag, '"0"');
   assert.equal(store.calls.get, 1);
 
-  store.calls = { get: 0, getRev: 0, limit: 0 };
+  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
   const notModified = await call(handler, {
     method: "GET",
     query: { g: created.id },
@@ -314,7 +505,7 @@ test("GET supports ETag and returns 304 without loading state", async () => {
 test("MCP batch mutations run sequentially", async () => {
   const store = new MemoryStore();
   const handler = createMcpHandler({ store, waitUntil: () => {} });
-  const state = E.create("ai", "ai");
+  const state = playingState("ai", "ai");
   const white = await E.join(state, { agent: "white-ai", color: "white" });
   const black = await E.join(state, { agent: "black-ai", color: "black" });
   await store.set("abcdef12", state);

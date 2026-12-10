@@ -15,14 +15,12 @@ function clientIp(req) {
   return String(value || "unknown").split(",")[0].trim() || "unknown";
 }
 
-function rateKey(scope, ip, gameId) {
-  const digest = crypto.createHash("sha256").update(ip).digest("hex").slice(0, 20);
-  return `pawnstorm:rl:${scope}:${gameId ? `${gameId}:` : ""}${digest}`;
-}
+const ownerKey = (ip) => crypto.createHash("sha256").update(ip).digest("hex").slice(0, 20);
+const rateKey = (scope, ip, gameId) => `pawnstorm:rl:${scope}:${gameId ? `${gameId}:` : ""}${ownerKey(ip)}`;
 
 async function checkRateLimit(store, { ip, scope, gameId, limit, windowSeconds }) {
   const [allowed, ttl] = await store.limit(rateKey(scope, ip, gameId), limit, windowSeconds);
   if (!allowed) throw new RateLimitError(Math.max(1, Number(ttl) || windowSeconds));
 }
 
-module.exports = { RateLimitError, clientIp, checkRateLimit };
+module.exports = { RateLimitError, clientIp, ownerKey, checkRateLimit };

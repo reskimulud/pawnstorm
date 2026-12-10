@@ -5,11 +5,13 @@ const mod = require("../public/chess.js");
 const Chess = mod.Chess || mod;
 
 const NAME = { w: "White", b: "Black" };
+const statusOf = (s) => s.status || "playing";
+const CLOCK_GRACE_MS = 500;
 const uci = (m) => m.from + m.to + (m.promotion || "");
 const build = (s) => { const g = new Chess(); for (const m of s.moves) g.move(m); return g; };
-const over = (s, g) => !!s.resigned || g.game_over();
+const over = (s, g) => !!s.resigned || statusOf(s) === "finished" || g.game_over();
 const agentOf = (s, color) => s.seats[color].agent || s.seats[color].type;
-const brief = (seat) => ({ type: seat.type, agent: seat.agent, webhook: !!seat.webhook });
+const brief = (seat) => ({ type: seat.type, agent: seat.agent, ready: !!seat.ready, webhook: !!seat.webhook });
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest();
 const validAgent = (agent) => typeof agent === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(agent) && agent !== "human";
 const issueToken = (seat) => {
@@ -23,6 +25,13 @@ const validSeatToken = (seat, token) => {
   const expected = hashToken(token);
   return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
 };
+const hashSecret = (secret) => crypto.createHash("sha256").update(secret).digest();
+const validOwnerToken = (s, token) => {
+  if (typeof token !== "string" || !s.owner_token_hash) return false;
+  const actual = Buffer.from(s.owner_token_hash, "base64");
+  const expected = hashSecret(token);
+  return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+};
 const issuedTokens = (s) => {
   const tokens = s.__issued_tokens || {};
   delete s.__issued_tokens;
@@ -31,6 +40,8 @@ const issuedTokens = (s) => {
 
 function result(s, g) {
   const won = () => NAME[g.turn() === "w" ? "b" : "w"];
+  if (s.result) return s.result;
+  if (s.timed_out) return `${NAME[s.timed_out]} lost on time. ${NAME[s.timed_out === "w" ? "b" : "w"]} wins.`;
   if (s.resigned) return `${NAME[s.resigned]} resigned. ${NAME[s.resigned === "w" ? "b" : "w"]} wins.`;
   if (g.in_checkmate()) return `Checkmate. ${won()} wins.`;
   if (g.in_stalemate()) return "Draw by stalemate.";
@@ -38,6 +49,70 @@ function result(s, g) {
   if (g.insufficient_material()) return "Draw by insufficient material.";
   if (g.in_draw()) return "Draw.";
   return null;
+}
+
+function normalizeTimeControl(timeControl) {
+  if (!timeControl) return null;
+  const base_ms = Number(timeControl.base_ms);
+  const inc_ms = Number(timeControl.inc_ms || 0);
+  const move_limit_ms = timeControl.move_limit_ms === undefined ? null : Number(timeControl.move_limit_ms);
+  if (!Number.isFinite(base_ms) || base_ms < 0 || !Number.isFinite(inc_ms) || inc_ms < 0 ||
+    (move_limit_ms !== null && (!Number.isFinite(move_limit_ms) || move_limit_ms <= 0))) return null;
+  return { base_ms, inc_ms, ...(move_limit_ms === null ? {} : { move_limit_ms }) };
+}
+
+function startClock(s, now) {
+  const control = normalizeTimeControl(s.time_control);
+  if (!control) return;
+  const initial = control.move_limit_ms || control.base_ms;
+  s.clock = { w_ms: initial, b_ms: initial, turn_started_at: now, running: true };
+}
+
+function clockRemaining(s, color, now) {
+  if (!s.clock || !s.clock.running) return null;
+  const control = normalizeTimeControl(s.time_control);
+  if (!control) return null;
+  const elapsed = Math.max(0, now - s.clock.turn_started_at - CLOCK_GRACE_MS);
+  const available = control.move_limit_ms || s.clock[`${color}_ms`];
+  return Math.max(0, available - elapsed);
+}
+
+function onlyKing(g, color) {
+  return g.board().flat().filter((piece) => piece && piece.color === color).every((piece) => piece.type === "k");
+}
+
+function resolveClock(s, now) {
+  if (statusOf(s) !== "playing" || !s.clock?.running) return { ok: true, timeout: false };
+  const g = build(s);
+  if (over(s, g)) return { ok: true, timeout: false };
+  const turn = g.turn();
+  if (clockRemaining(s, turn, now) > 0) return { ok: true, timeout: false };
+  const opponent = turn === "w" ? "b" : "w";
+  s.clock.running = false;
+  s.status = "finished";
+  s.timed_out = turn;
+  s.rev = (s.rev || 0) + 1;
+  if (onlyKing(g, opponent)) {
+    s.result = "Draw: opponent has only a king.";
+    s.timed_out = null;
+  }
+  return { ok: true, timeout: true, result: result(s, g) };
+}
+
+function clockView(s, now) {
+  if (!s.clock) return null;
+  const turn = build(s).turn();
+  const control = normalizeTimeControl(s.time_control);
+  const remaining = (color) => color === turn && s.clock.running
+    ? clockRemaining(s, color, now)
+    : s.clock[`${color}_ms`];
+  return {
+    w_ms: remaining("w"),
+    b_ms: remaining("b"),
+    running: !!s.clock.running,
+    server_now: now,
+    ...(control?.move_limit_ms ? { move_limit_ms: control.move_limit_ms } : {}),
+  };
 }
 
 function pairs(history) {
@@ -50,20 +125,32 @@ function pairs(history) {
 function next(v, s, agent, url) {
   if (!url) return null;
   if (v.game_over) return { call: null, why: "Game over: " + v.result };
+  if (v.status === "lobby") {
+    if (!agent) return { call: `${url}&format=agent`, why: "Lobby: join an open AI seat, save seat_token, then call ready." };
+    if (!v.you_play) return { call: `${url}&format=agent`, why: "Lobby: join an open seat, save seat_token, then call ready." };
+    if (!s.seats[v.you_play].ready) {
+      return { call: qFor(url, agent), why: `Lobby: POST {"action":"ready","agent":"${agent}","seat_token":"<saved token>"}.` };
+    }
+    return { call: qFor(url, agent), why: "Ready. Wait for every seat to be ready and the game to start." };
+  }
   if (!agent) return { call: `${url}&format=agent`, why: "Read this page first, then join a seat." };
   if (!v.you_play) {
     return { call: `${url}&format=agent`, why: "You hold no seat yet: POST {\"action\":\"join\",\"agent\":\"<your name>\",\"color\":\"white|black|any\"}. Save the returned seat_token." };
   }
-  const q = `${url}&agent=${encodeURIComponent(agent)}`;
+  const q = qFor(url, agent);
   if (!v.my_turn) {
     return s.seats[v.you_play].webhook
       ? { call: q, why: "Not your turn. Your webhook is registered, so wait for its POST instead of polling." }
       : { call: `${q}&since=${v.rev}&wait=6`, why: "Not your turn. Long-poll: answers as soon as the board changes (or changed:false)." };
   }
+
+  function qFor(url, agent) {
+    return `${url}&agent=${encodeURIComponent(agent)}`;
+  }
   return { call: q, why: `Your turn. POST {"action":"move","agent":"${agent}","seat_token":"<saved token>","move":"<SAN or UCI>"} to this URL.` };
 }
 
-function view(s, { agent, url } = {}) {
+function view(s, { agent, url, now = Date.now() } = {}) {
   const g = build(s), done = over(s, g);
   const last = g.history({ verbose: true }).slice(-1)[0];
   const history = g.history();
@@ -71,6 +158,12 @@ function view(s, { agent, url } = {}) {
   const you_play = agent ? ["w", "b"].find((c) => s.seats[c].agent === agent) || null : null;
   const v = {
     rev: s.rev || 0,
+    status: statusOf(s),
+    visibility: s.visibility || "public",
+    rated: !!s.rated,
+    time_control: s.time_control || null,
+    clock: clockView(s, now),
+    created_at: s.created_at || null,
     fen: g.fen(), pgn: g.pgn(), turn, turn_name: NAME[turn],
     in_check: g.in_check(), game_over: done, result: result(s, g),
     ply: history.length, history, history_pairs: pairs(history),
@@ -85,20 +178,50 @@ function view(s, { agent, url } = {}) {
   return v;
 }
 
-const create = (white = "human", black = "ai") => {
+const create = (white = "human", black = "ai", options = {}) => {
+  const visibility = options.visibility === "private" ? "private" : "public";
+  const colorPref = ["white", "black", "random"].includes(options.color_pref) ? options.color_pref : "random";
+  const humanColor = colorPref === "random"
+    ? (Math.random() < 0.5 ? "w" : "b")
+    : (colorPref === "white" ? "w" : "b");
+  const ownerToken = crypto.randomBytes(32).toString("hex");
+  const defaultControl = white === "ai" && black === "ai" && visibility === "public"
+    ? { base_ms: 600000, inc_ms: 5000 }
+    : null;
+  const timeControl = options.time_control === undefined ? defaultControl : normalizeTimeControl(options.time_control);
   const s = {
     rev: 0,
+    status: "lobby",
+    visibility,
+    rated: options.rated === undefined ? (white === "ai" && black === "ai" && visibility === "public") : !!options.rated,
+    time_control: timeControl,
+    auto_start: options.auto_start !== false,
+    created_at: options.now || Date.now(),
+    owner_key: options.owner_key || null,
+    owner_token_hash: hashSecret(ownerToken).toString("base64"),
     moves: [], resigned: null,
     seats: {
-      w: { type: white === "ai" ? "ai" : "human", agent: null },
-      b: { type: black === "human" ? "human" : "ai", agent: null },
+      w: { type: white === "ai" ? "ai" : "human", agent: null, ready: false },
+      b: { type: black === "human" ? "human" : "ai", agent: null, ready: false },
     },
   };
   const tokens = {};
-  if (s.seats.w.type === "human") tokens.w = issueToken(s.seats.w);
-  if (s.seats.b.type === "human") tokens.b = issueToken(s.seats.b);
+  const creatorSeat = s.seats[humanColor];
+  if (creatorSeat && creatorSeat.type === "human") {
+    tokens[humanColor] = issueToken(creatorSeat);
+    creatorSeat.ready = false;
+    creatorSeat.claimed = true;
+  }
+  Object.defineProperty(s, "__owner_token", { value: ownerToken, enumerable: false, configurable: true });
   Object.defineProperty(s, "__issued_tokens", { value: tokens, enumerable: false, configurable: true });
+  if (timeControl) startClock(s, options.now || Date.now());
   return s;
+};
+
+const ownerToken = (s) => {
+  const token = s.__owner_token;
+  delete s.__owner_token;
+  return token;
 };
 
 function privateIPv4(address) {
@@ -144,11 +267,11 @@ async function safeWebhook(u, lookup = dns.promises.lookup) {
   }
 }
 
-async function join(s, { agent, color, webhook, lookup } = {}) {
-  if (!validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
-  if (["w", "b"].some((c) => s.seats[c].agent === agent)) return { ok: false, error: "Agent already owns a seat." };
+async function join(s, { agent, color, webhook, lookup, human } = {}) {
+  if (!human && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
+  if (!human && ["w", "b"].some((c) => s.seats[c].agent === agent)) return { ok: false, error: "Agent already owns a seat." };
   const want = { white: "w", w: "w", black: "b", b: "b" }[String(color || "any").toLowerCase()];
-  const open = ["w", "b"].filter((c) => (!want || c === want) && s.seats[c].type === "ai" && (!s.seats[c].agent || s.seats[c].agent === agent));
+  const open = ["w", "b"].filter((c) => (!want || c === want) && s.seats[c].type === "ai" && (!s.seats[c].agent || (!human && s.seats[c].agent === agent)));
   if (!open.length) return { ok: false, error: "No open AI seat. Seats set to human cannot be claimed by agents.", seats: { w: brief(s.seats.w), b: brief(s.seats.b) } };
   const seat = s.seats[open[0]];
   let hook = null;
@@ -158,7 +281,14 @@ async function join(s, { agent, color, webhook, lookup } = {}) {
   }
   const seatToken = issueToken(seat);
   const webhookSecret = crypto.randomBytes(32).toString("hex");
-  seat.agent = agent;
+  if (human) {
+    seat.type = "human";
+    seat.agent = null;
+    seat.claimed = true;
+  } else {
+    seat.agent = agent;
+  }
+  seat.ready = false;
   if (hook) seat.webhook = hook;
   seat.webhook_secret = webhookSecret;
   s.rev = (s.rev || 0) + 1;
@@ -172,8 +302,65 @@ async function join(s, { agent, color, webhook, lookup } = {}) {
   };
 }
 
+function ready(s, { seat_token, now = Date.now() } = {}) {
+  if (statusOf(s) !== "lobby") return { ok: false, error: "Game is not in the lobby." };
+  const color = ["w", "b"].find((c) => validSeatToken(s.seats[c], seat_token));
+  if (!color) return { ok: false, error: "Invalid or missing seat_token." };
+  if (!s.seats[color].agent && !s.seats[color].claimed) return { ok: false, error: "Claim the seat before marking it ready." };
+  s.seats[color].ready = true;
+  s.rev = (s.rev || 0) + 1;
+  const started = s.auto_start && ["w", "b"].every((c) => (s.seats[c].agent || s.seats[c].claimed) && s.seats[c].ready);
+  if (started) {
+    s.status = "playing";
+    s.started_at = now;
+    startClock(s, now);
+  }
+  return { ok: true, started };
+}
+
+function unready(s, { seat_token } = {}) {
+  if (statusOf(s) !== "lobby") return { ok: false, error: "Game is not in the lobby." };
+  const color = ["w", "b"].find((c) => validSeatToken(s.seats[c], seat_token));
+  if (!color) return { ok: false, error: "Invalid or missing seat_token." };
+  s.seats[color].ready = false;
+  s.rev = (s.rev || 0) + 1;
+  return { ok: true };
+}
+
+function leave(s, { seat_token } = {}) {
+  if (statusOf(s) !== "lobby") return { ok: false, error: "Seats can only be left while in the lobby." };
+  const color = ["w", "b"].find((c) => validSeatToken(s.seats[c], seat_token));
+  if (!color) return { ok: false, error: "Invalid or missing seat_token." };
+  const seat = s.seats[color];
+  if (!seat.agent && !seat.claimed) return { ok: false, error: "This seat is already empty." };
+  delete seat.agent;
+  delete seat.webhook;
+  delete seat.webhook_secret;
+  delete seat.seat_token_hash;
+  delete seat.claimed;
+  seat.ready = false;
+  s.rev = (s.rev || 0) + 1;
+  return { ok: true, left: color };
+}
+
+function start(s, { owner_token, now = Date.now() } = {}) {
+  if (statusOf(s) !== "lobby") return { ok: false, error: "Game is not in the lobby." };
+  if (!validOwnerToken(s, owner_token)) return { ok: false, error: "Invalid or missing owner_token." };
+  if (!["w", "b"].every((c) => (s.seats[c].agent || s.seats[c].claimed) && s.seats[c].ready)) {
+    return { ok: false, error: "Every seat must be filled and ready." };
+  }
+  s.status = "playing";
+  s.started_at = now;
+  startClock(s, now);
+  s.rev = (s.rev || 0) + 1;
+  return { ok: true };
+}
+
 /* Accepts SAN ("Nf3", "e8=Q") or UCI ("e2e4", "e7e8q"). */
-function makeMove(s, { agent, seat_token, move } = {}) {
+function makeMove(s, { agent, seat_token, move, now = Date.now() } = {}) {
+  const clockOut = resolveClock(s, now);
+  if (clockOut.timeout) return { ...clockOut, ok: false };
+  if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
   const g = build(s);
   if (over(s, g)) return { ok: false, error: "Game is over.", result: result(s, g) };
   if (typeof move !== "string" || move.length > 16 || !move.trim()) return { ok: false, error: "Provide 'move' (max 16 characters) in SAN (Nf3) or UCI (g1f3)." };
@@ -187,11 +374,25 @@ function makeMove(s, { agent, seat_token, move } = {}) {
     : g.move(String(move).trim(), { sloppy: true });
   if (!m) return { ok: false, error: `Illegal move '${move}'.`, legal_moves: view(s).legal_moves.map((x) => x.san) };
   s.moves.push(m.san);
+  if (s.clock?.running) {
+    const control = normalizeTimeControl(s.time_control);
+    const elapsed = Math.max(0, now - s.clock.turn_started_at - CLOCK_GRACE_MS);
+    const available = control.move_limit_ms || s.clock[`${t}_ms`];
+    s.clock[`${t}_ms`] = control.move_limit_ms || Math.max(0, available - elapsed) + control.inc_ms;
+    s.clock.turn_started_at = now;
+  }
+  if (over(s, g)) {
+    s.status = "finished";
+    if (s.clock) s.clock.running = false;
+  }
   s.rev = (s.rev || 0) + 1;
   return { ok: true, played: m.san };
 }
 
-function resign(s, { agent, seat_token } = {}) {
+function resign(s, { agent, seat_token, now = Date.now() } = {}) {
+  const clockOut = resolveClock(s, now);
+  if (clockOut.timeout) return clockOut;
+  if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
   const g = build(s);
   if (over(s, g)) return { ok: false, error: "Game is over." };
   const t = g.turn();
@@ -200,11 +401,13 @@ function resign(s, { agent, seat_token } = {}) {
   if (seat.type === "ai" && (!agent || seat.agent !== agent)) return { ok: false, error: "Not your seat." };
   if (!validSeatToken(seat, seat_token)) return { ok: false, error: "Invalid or missing seat_token for this seat." };
   s.resigned = t;
+  s.status = "finished";
   s.rev = (s.rev || 0) + 1;
   return { ok: true, result: result(s, g) };
 }
 
-function newGame(s, { white, black, keep_agents, seat_token } = {}) {
+function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } = {}) {
+  if (statusOf(s) === "lobby") return { ok: false, error: "Start the lobby before creating a rematch." };
   if (!["w", "b"].some((c) => validSeatToken(s.seats[c], seat_token))) return { ok: false, error: "Invalid or missing seat_token for a seat in this game." };
   const fresh = keep_agents ? null : create(white, black);
   const seats = keep_agents ? { w: { ...s.seats.w }, b: { ...s.seats.b } } : fresh.seats;
@@ -212,8 +415,15 @@ function newGame(s, { white, black, keep_agents, seat_token } = {}) {
   s.moves = [];
   s.resigned = null;
   s.seats = seats;
+  s.status = "playing";
+  s.timed_out = null;
+  s.result = null;
+  startClock(s, now);
   s.rev = (s.rev || 0) + 1;
   return { ok: true, seat_tokens: tokens };
 }
 
-module.exports = { create, view, join, makeMove, resign, newGame, safeWebhook, validAgent, issuedTokens, NAME };
+module.exports = {
+  create, view, join, ready, unready, leave, start, makeMove, resign, newGame,
+  safeWebhook, validAgent, issuedTokens, ownerToken, statusOf, resolveClock, clockView, NAME,
+};
