@@ -69,7 +69,7 @@ function tools(ctx) {
           now: Date.now(),
           owner_key: key,
         });
-        const id = crypto.randomBytes(5).toString("hex");
+        const id = crypto.randomBytes(10).toString("hex");
         await ctx.store.set(id, s);
         if (s.visibility === "public" && s.status === "lobby") await ctx.store.lobbyAdd(id, s);
         return { ok: true, id, owner_token: E.ownerToken(s), seat_tokens: E.issuedTokens(s), ...E.view(s, { url: ctx.url(id) }) };
@@ -166,6 +166,13 @@ function tools(ctx) {
       },
       async run({ game, agent, color, webhook }) {
         ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => {
           const clockOut = E.resolveClock(s, Date.now());
           if (clockOut.timeout) return clockOut;
@@ -185,6 +192,13 @@ function tools(ctx) {
       },
       async run({ game, agent, seat_token, move }) {
         ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
@@ -200,6 +214,13 @@ function tools(ctx) {
       },
       async run({ game, agent, seat_token }) {
         ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         return { ...result.out, id: game };
@@ -214,6 +235,13 @@ function tools(ctx) {
       },
       async run({ game, seat_token, white, black, keep_agents }) {
         ensureGameId(game);
+        await checkRateLimit(ctx.store, {
+          ip: ctx.ip,
+          scope: "mutation",
+          gameId: game,
+          limit: 60,
+          windowSeconds: 60,
+        });
         const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
@@ -253,6 +281,7 @@ async function one(msg, ctx, TOOLS) {
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out) }], isError: out.ok === false } };
     } catch (e) {
       if (e instanceof ConflictError) throw e;
+      if (e instanceof RateLimitError) throw e;
       console.error(e);
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: e instanceof store.StorageError ? "storage error" : String((e && e.message) || e) }], isError: true } };
     }
@@ -264,7 +293,8 @@ async function one(msg, ctx, TOOLS) {
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-None-Match");
+  res.setHeader("Access-Control-Expose-Headers", "ETag, Retry-After");
 }
 
 function json(res, code, body) {
@@ -317,6 +347,7 @@ function createMcpHandler(options = {}) {
       const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
       const ctx = {
         store: storeImpl,
+        ip: clientIp(req),
         waitUntil: waitUntilImpl,
         fetchImpl,
         lookup,
@@ -337,6 +368,10 @@ function createMcpHandler(options = {}) {
       return json(res, 200, out);
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32000, message: "conflict, retry" } });
+      if (e instanceof RateLimitError) {
+        res.setHeader("Retry-After", String(e.retryAfter));
+        return json(res, 429, { ok: false, error: "rate limited", retry_after_s: e.retryAfter });
+      }
       console.error(e);
       return json(res, 500, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32603, message: "storage error" } });
     }

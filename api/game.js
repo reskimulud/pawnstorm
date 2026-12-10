@@ -15,7 +15,8 @@ const POLL_INTERVAL = 1000;
 const cors = (res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-None-Match");
+  res.setHeader("Access-Control-Expose-Headers", "ETag, Retry-After");
 };
 const json = (res, code, body) => {
   res.statusCode = code;
@@ -23,6 +24,11 @@ const json = (res, code, body) => {
   res.end(JSON.stringify(body));
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const etag = (rev) => `"${rev}"`;
+const matchesEtag = (header, rev) => {
+  if (!header) return false;
+  return String(header).split(",").some((value) => value.trim() === etag(rev));
+};
 
 function board(fen) {
   return fen.split(" ")[0].split("/").map((rank) => {
@@ -76,6 +82,7 @@ function instructions(id, v, url) {
     "",
     'Every response carries "next": the exact next call and why.',
     '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
+    "Jika 429, tunggu retry_after_s detik.",
     "",
     "PICK THE WAITING MODE THAT FITS YOU",
     `A. Can run code / loop -> long-poll. It answers the moment the state changes.`,
@@ -157,34 +164,71 @@ function createGameHandler(options = {}) {
         if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
         if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
-        let s = await storeImpl.get(id);
-        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-
         const since = req.query.since === undefined ? null : Number(req.query.since);
         const wait = Math.min(Number(req.query.wait) || 0, MAX_WAIT);
         if (since !== null && (!Number.isInteger(since) || since < 0)) return json(res, 400, { ok: false, error: "since must be a non-negative integer revision." });
-        const clockResult = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
-        s = clockResult.state;
-        let timeout = !!clockResult.out.timeout;
-        let currentRev = s.rev || 0;
+        await checkRateLimit(storeImpl, {
+          ip: clientIp(req),
+          scope: wait > 0 ? "get-poll" : "get",
+          gameId: id,
+          limit: wait > 0 ? 30 : 120,
+          windowSeconds: 60,
+        });
+
+        let rev = await storeImpl.getRev(id);
+        let deadline = await storeImpl.getDeadline(id);
+        let s = null;
+        if (rev === null) {
+          s = await storeImpl.get(id);
+          if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+          rev = s.rev || 0;
+        }
+        if (since === null && matchesEtag(req.headers["if-none-match"], rev)) {
+          res.setHeader("ETag", etag(rev));
+          res.statusCode = 304;
+          return res.end();
+        }
+        let timeout = false;
+        let currentRev = rev;
+        if (deadline !== null) {
+          const clockResult = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+          s = clockResult.state;
+          timeout = !!clockResult.out.timeout;
+          currentRev = s.rev || currentRev;
+        }
         const until = now() + wait * 1000;
         while (!timeout && since !== null && wait > 0 && currentRev <= since && now() < until) {
           const pollNow = now();
-          const clock = E.clockView(s, pollNow);
-          const turn = s.status === "playing" ? E.view(s, { now: pollNow }).turn : null;
-          const remaining = clock && turn ? clock[`${turn}_ms`] : null;
-          const deadlineWait = remaining === null ? POLL_INTERVAL : remaining;
+          const deadlineWait = deadline === null ? POLL_INTERVAL : Math.max(0, deadline - pollNow);
           const sleepFor = Math.min(POLL_INTERVAL, deadlineWait, Math.max(0, until - now()));
           await sleepImpl(sleepFor);
-          const nextClock = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
-          s = nextClock.state;
-          timeout = !!nextClock.out.timeout;
-          currentRev = s.rev || 0;
+          rev = await storeImpl.getRev(id);
+          if (rev === null) rev = currentRev;
+          if (rev > currentRev) {
+            currentRev = rev;
+            break;
+          }
+          if (deadline !== null && now() >= deadline) {
+            const nextClock = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+            s = nextClock.state;
+            timeout = !!nextClock.out.timeout;
+            currentRev = s.rev || currentRev;
+            deadline = await storeImpl.getDeadline(id);
+          }
         }
+
+        if (matchesEtag(req.headers["if-none-match"], rev)) {
+          res.setHeader("ETag", etag(rev));
+          res.statusCode = 304;
+          return res.end();
+        }
+        if (!s || (since !== null && rev > since)) s = await storeImpl.get(id);
+        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
 
         const agent = req.query.agent;
         const v = E.view(s, { agent, url, now: now() });
         const format = req.query.format;
+        res.setHeader("ETag", etag(rev));
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
@@ -224,7 +268,7 @@ function createGameHandler(options = {}) {
           now: now(),
           owner_key: key,
         });
-        const gid = crypto.randomBytes(5).toString("hex");
+        const gid = crypto.randomBytes(10).toString("hex");
         await storeImpl.set(gid, s);
         if (s.visibility === "public" && s.status === "lobby") await storeImpl.lobbyAdd(gid, s);
         return json(res, 200, {
@@ -238,6 +282,15 @@ function createGameHandler(options = {}) {
 
       if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
       if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
+      if (["move", "join", "resign", "new"].includes(action)) {
+        await checkRateLimit(storeImpl, {
+          ip: clientIp(req),
+          scope: "mutation",
+          gameId: id,
+          limit: 60,
+          windowSeconds: 60,
+        });
+      }
       if (action === "state") {
         const result = await mutate(storeImpl, id, (s) => E.resolveClock(s, now()));
         if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
