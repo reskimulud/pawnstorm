@@ -2,6 +2,7 @@
 const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
 const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
 const TTL = 604800; // 7 days
+const LOBBY_TTL = 1800;
 
 class StorageError extends Error {
   constructor(message, cause) {
@@ -27,7 +28,7 @@ async function cmd(...args) {
 
 const ready = () => !!url && !!token;
 const get = async (id) => JSON.parse((await cmd("GET", `pawnstorm:${id}`)) || "null");
-const set = (id, state) => cmd("SET", `pawnstorm:${id}`, JSON.stringify(state), "EX", TTL);
+const set = (id, state) => cmd("SET", `pawnstorm:${id}`, JSON.stringify(state), "EX", state.status === "lobby" ? LOBBY_TTL : TTL);
 const cas = (id, state, expectedRev) => cmd(
   "EVAL",
   `local c = redis.call("GET", KEYS[1])
@@ -40,7 +41,57 @@ return 1`,
   `pawnstorm:${id}`,
   expectedRev,
   JSON.stringify(state),
-  TTL,
+  state.status === "lobby" ? LOBBY_TTL : TTL,
+);
+const lobbyAdd = (id, state) => cmd(
+  "EVAL",
+  `redis.call("ZADD", KEYS[1], ARGV[1], ARGV[2])
+if ARGV[3] ~= "" then redis.call("ZADD", KEYS[2], ARGV[1], ARGV[2]) end
+return 1`,
+  "2",
+  "pawnstorm:lobby",
+  `pawnstorm:lobby:owner:${state.owner_key || ""}`,
+  state.created_at || Date.now(),
+  id,
+  state.owner_key || "",
+);
+const lobbyRemove = (id, ownerKey) => cmd(
+  "EVAL",
+  `redis.call("ZREM", KEYS[1], ARGV[1])
+if ARGV[2] ~= "" then redis.call("ZREM", KEYS[2], ARGV[1]) end
+return 1`,
+  "2",
+  "pawnstorm:lobby",
+  `pawnstorm:lobby:owner:${ownerKey || ""}`,
+  id,
+  ownerKey || "",
+);
+const lobbyEntries = async () => {
+  const rows = await cmd("ZRANGE", "pawnstorm:lobby", "0", "99", "WITHSCORES");
+  const entries = [];
+  for (let i = 0; i < rows.length; i += 2) entries.push({ id: rows[i], created_at: Number(rows[i + 1]) });
+  return entries;
+};
+const lobbyOwned = async (ownerKey) => {
+  const rows = await cmd("ZRANGE", `pawnstorm:lobby:owner:${ownerKey}`, "0", "-1", "WITHSCORES");
+  const entries = [];
+  for (let i = 0; i < rows.length; i += 2) entries.push({ id: rows[i], created_at: Number(rows[i + 1]) });
+  return entries;
+};
+const limit = (key, max, windowSeconds) => cmd(
+  "EVAL",
+  `local count = redis.call("INCR", KEYS[1])
+if count == 1 then redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2])) end
+local ttl = redis.call("TTL", KEYS[1])
+if count > tonumber(ARGV[1]) then return {0, ttl} end
+return {1, ttl}`,
+  "1",
+  key,
+  max,
+  windowSeconds,
 );
 
-module.exports = { get, set, cas, ready, StorageError };
+module.exports = {
+  get, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
+  ready, StorageError,
+};

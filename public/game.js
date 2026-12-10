@@ -23,6 +23,10 @@ function seatToken(color) {
 function anySeatToken() {
   return seatToken("w") || seatToken("b");
 }
+function ownerToken() {
+  if (!GID) return null;
+  return localStorage.getItem(`pawnstorm:owner:${GID}`);
+}
 
 function flash(text) {
   flashText = text;
@@ -42,6 +46,8 @@ async function post(body) {
   const payload = { ...body };
   if (!payload.seat_token && payload.action === "move" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
   if (!payload.seat_token && payload.action === "resign" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
+  if (!payload.seat_token && ["ready", "unready", "leave"].includes(payload.action)) payload.seat_token = anySeatToken();
+  if (!payload.owner_token && payload.action === "start") payload.owner_token = ownerToken();
   if (!payload.seat_token && payload.action === "new") payload.seat_token = anySeatToken();
   try {
     const r = await fetch(`/api/game?g=${GID || ""}`, {
@@ -51,6 +57,7 @@ async function post(body) {
     if (payload.action === "create" && out.id) { GID = out.id; history.replaceState(null, "", "?g=" + GID); }
     if (out.seat_tokens) saveTokens(out.seat_tokens);
     if (out.seat_token && out.you_play) saveTokens({ [out.you_play]: out.seat_token });
+    if (out.owner_token) localStorage.setItem(`pawnstorm:owner:${GID}`, out.owner_token);
     if (out.fen) version++;
     return show(out);
   } catch (e) {
@@ -59,7 +66,7 @@ async function post(body) {
 }
 
 /* Cheap fingerprint: rerender only when the game actually moved or seats changed. */
-const sig = (s) => s && [s.rev, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.b.type, s.seats.b.agent].join("|");
+const sig = (s) => s && [s.rev, s.status, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.w.ready, s.seats.b.type, s.seats.b.agent, s.seats.b.ready].join("|");
 
 async function pull() {
   if (!GID || busy) return;
@@ -86,6 +93,7 @@ function parse(fen) {
 
 function status() {
   if (!S) return "Connecting…";
+  if (S.status === "lobby") return "Waiting in lobby.";
   if (S.game_over) return S.result;
   const seat = S.seats[S.turn];
   const who = seat.type === "human" ? "human" : `AI${seat.agent ? " (" + seat.agent + ")" : ""}`;
@@ -120,6 +128,10 @@ function render() {
   }));
 
   $("status").textContent = flashText || status();
+  $("lobby-panel").hidden = !S || S.status !== "lobby";
+  if (S && S.status === "lobby") {
+    $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");
+  }
   $("promo").hidden = !promo;
   $("sw").value = S ? S.seats.w.type : "human";
   $("sb").value = S ? S.seats.b.type : "ai";
@@ -209,6 +221,10 @@ $("sb").onchange = (e) => changeSeats(e, S ? S.seats.w.type : "human", e.target.
 $("new").onclick = () => setSeats(S ? S.seats.w.type : "human", S ? S.seats.b.type : "ai");
 $("rematch").onclick = () => post({ action: "new", keep_agents: true });
 $("res").onclick = () => post({ action: "resign" });
+$("ready").onclick = () => post({ action: "ready" });
+$("unready").onclick = () => post({ action: "unready" });
+$("leave").onclick = () => post({ action: "leave" });
+$("start").onclick = () => post({ action: "start" });
 $("copy").onclick = async () => {
   const url = `${location.origin}/api/game?g=${GID}&format=agent`;
   try { await navigator.clipboard.writeText(url); flash("Copied: " + url); }

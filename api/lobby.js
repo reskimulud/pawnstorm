@@ -1,0 +1,67 @@
+const store = require("./_store");
+const { validGameId } = require("./_game_id");
+
+const LOBBY_MAX_AGE = 30 * 60 * 1000;
+
+function cors(res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+function json(res, code, body) {
+  res.statusCode = code;
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.end(JSON.stringify(body));
+}
+
+function createLobbyHandler(options = {}) {
+  const storeImpl = options.store || store;
+  const now = options.now || Date.now;
+
+  return async (req, res) => {
+    cors(res);
+    res.setHeader("Cache-Control", "no-store");
+    if (req.method === "OPTIONS") return res.end();
+    if (req.method !== "GET") {
+      res.setHeader("Allow", "GET, OPTIONS");
+      return json(res, 405, { ok: false, error: "Use GET." });
+    }
+    if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured." });
+
+    try {
+      const entries = await storeImpl.lobbyEntries();
+      const games = [];
+      for (const entry of entries) {
+        if (!validGameId(entry.id)) {
+          await storeImpl.lobbyRemove(entry.id, "");
+          continue;
+        }
+        const state = await storeImpl.get(entry.id);
+        const openSeats = state && (state.status || "playing") === "lobby"
+          ? ["w", "b"].filter((color) => state.seats[color].type === "ai" && !state.seats[color].agent)
+          : [];
+        const stale = now() - (state?.created_at || entry.created_at) > LOBBY_MAX_AGE;
+        if (!state || state.visibility !== "public" || state.status !== "lobby" || !openSeats.length || stale) {
+          await storeImpl.lobbyRemove(entry.id, state?.owner_key || "");
+          continue;
+        }
+        games.push({
+          id: entry.id,
+          open_seats: openSeats,
+          time_control: state.time_control || null,
+          rated: !!state.rated,
+          age_s: Math.max(0, Math.floor((now() - state.created_at) / 1000)),
+        });
+      }
+      return json(res, 200, { ok: true, games: games.slice(0, 50) });
+    } catch (e) {
+      console.error(e);
+      return json(res, 500, { ok: false, error: "storage error" });
+    }
+  };
+}
+
+const handler = createLobbyHandler();
+module.exports = handler;
+module.exports.createLobbyHandler = createLobbyHandler;

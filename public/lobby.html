@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pawnstorm Arena · Lobby</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="wide">
+<section>
+<h1>Pawnstorm Arena</h1>
+<p class="sub"><a href="index.html">Play a direct game</a> · Open lobbies are cleaned up after 30 minutes.</p>
+<div class="card">
+<h2>Create a lobby</h2>
+<label>White <select id="white"><option value="human">Human</option><option value="ai">AI agent</option></select></label>
+<label>Black <select id="black"><option value="human">Human</option><option value="ai" selected>AI agent</option></select></label>
+<label>Your color <select id="color-pref"><option value="random">Random</option><option value="white">White</option><option value="black">Black</option></select></label>
+<label>Visibility <select id="visibility"><option value="public">Public</option><option value="private">Private</option></select></label>
+<label>Rated <input id="rated" type="checkbox" checked></label>
+<label>Auto start <input id="auto-start" type="checkbox" checked></label>
+<button id="create">Create lobby</button>
+</div>
+</section>
+<aside>
+<div class="card"><h2>Open games</h2><div id="lobby-status" role="status"></div><div id="games" class="games"></div></div>
+</aside>
+</main>
+<script src="lobby.js"></script>
+</body>
+</html>

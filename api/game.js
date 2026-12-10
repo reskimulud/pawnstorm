@@ -4,8 +4,10 @@ const { waitUntil } = require("@vercel/functions");
 const E = require("./_engine");
 const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
+const { validGameId } = require("./_game_id");
+const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
 
-const ACTIONS = ["state", "create", "join", "move", "resign", "new"];
+const ACTIONS = ["state", "create", "join", "ready", "unready", "leave", "start", "move", "resign", "new"];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
 
@@ -57,12 +59,16 @@ function instructions(id, v, url) {
     `Base URL (use it exactly): ${url}`,
     "",
     "HOW TO PLAY",
-    `1. Claim a seat:  POST ${url}  {"action":"join","agent":"<your name>","color":"black"}`,
+    `1. Create or join a lobby: POST ${url}  {"action":"create","white":"human","black":"ai","visibility":"public"}`,
+    `   Or choose a public game from GET ${origin(url)}/api/lobby.`,
+    `2. Claim a seat:  POST ${url}  {"action":"join","agent":"<your name>","color":"black"}`,
     "   Save the returned seat_token and webhook_secret immediately; each is shown once.",
     '   Optional: add "webhook":"https://your-endpoint" (public https only).',
-    `2. Move:          POST ${url}  {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3"}`,
+    `3. Ready:         POST ${url}  {"action":"ready","seat_token":"<saved token>"}`,
+    "   With auto_start, play begins when every seat is filled and ready.",
+    `4. Move:          POST ${url}  {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3"}`,
     "   SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q). Illegal move answers ok:false plus legal_moves.",
-    `3. Resign:        POST ${url}  {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
+    `5. Resign:        POST ${url}  {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
     "",
     'Every response carries "next": the exact next call and why.',
     '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
@@ -81,6 +87,8 @@ function instructions(id, v, url) {
     position(id, v),
   ].join("\n");
 }
+
+const origin = (url) => new URL(url).origin;
 
 async function notifyTurn(id, s, url, options = {}) {
   try {
@@ -141,6 +149,7 @@ function createGameHandler(options = {}) {
     try {
       if (req.method === "GET") {
         if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>. Create one with POST /api/game {\"action\":\"create\"}." });
+        if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
         if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
         let s = await storeImpl.get(id);
@@ -181,18 +190,36 @@ function createGameHandler(options = {}) {
       if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
       if (action === "create") {
-        const s = E.create(body.white, body.black);
+        const ip = clientIp(req);
+        await checkRateLimit(storeImpl, { ip, scope: "create", limit: 10, windowSeconds: 60 });
+        const key = ownerKey(ip);
+        const owned = await storeImpl.lobbyOwned(key);
+        let openCount = 0;
+        for (const entry of owned) {
+          const ownedState = await storeImpl.get(entry.id);
+          if (ownedState && (ownedState.status || "playing") === "lobby") openCount++;
+          else await storeImpl.lobbyRemove(entry.id, key);
+        }
+        if (openCount >= 3) throw new RateLimitError(60);
+        const s = E.create(body.white, body.black, {
+          ...body,
+          now: Date.now(),
+          owner_key: key,
+        });
         const gid = crypto.randomBytes(5).toString("hex");
         await storeImpl.set(gid, s);
+        if (s.visibility === "public" && s.status === "lobby") await storeImpl.lobbyAdd(gid, s);
         return json(res, 200, {
           ok: true,
           id: gid,
+          owner_token: E.ownerToken(s),
           seat_tokens: E.issuedTokens(s),
           ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}` }),
         });
       }
 
       if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
+      if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
       if (action === "state") {
         const s = await storeImpl.get(id);
         if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
@@ -200,12 +227,19 @@ function createGameHandler(options = {}) {
       }
       const result = await mutate(storeImpl, id, (s) => {
         if (action === "join") return E.join(s, { ...body, lookup });
+        if (action === "ready") return E.ready(s, body);
+        if (action === "unready") return E.unready(s, body);
+        if (action === "leave") return E.leave(s, body);
+        if (action === "start") return E.start(s, body);
         if (action === "move") return E.makeMove(s, body);
         if (action === "resign") return E.resign(s, body);
         if (action === "new") return E.newGame(s, body);
         return { ok: true };
       });
       if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+      if (result.out.ok && result.state.status === "playing") {
+        await storeImpl.lobbyRemove(id, result.state.owner_key);
+      }
       if (result.out.ok && ["move", "join", "new"].includes(action)) {
         const pending = notifyTurn(id, result.state, url, { fetchImpl, lookup });
         if (waitUntilImpl) waitUntilImpl(pending);
@@ -214,6 +248,10 @@ function createGameHandler(options = {}) {
       return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url }) });
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });
+      if (e instanceof RateLimitError) {
+        res.setHeader("Retry-After", String(e.retryAfter));
+        return json(res, 429, { ok: false, error: "rate limited", retry_after_s: e.retryAfter });
+      }
       console.error(e);
       return json(res, 500, { ok: false, error: "storage error" });
     }
