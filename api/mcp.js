@@ -107,6 +107,18 @@ function tools(ctx) {
         const v = E.view(await load(ctx.store, game), {});
         return { ok: true, turn: v.turn, game_over: v.game_over, legal_moves: v.legal_moves };
       },
+      get_pgn: {
+        description: "Export PGN with headers. Set spectator:true to include move comments.",
+        inputSchema: {
+          type: "object",
+          properties: { game, spectator: { type: "boolean" } },
+          required: ["game"],
+        },
+        async run({ game, spectator }) {
+          const s = await load(ctx.store, game);
+          return { ok: true, pgn: E.pgnWithHeaders(s, { comments: spectator === true }) };
+        },
+      },
     },
     join_game: {
       description: "Claim an open AI seat. Then call ready and wait for the lobby to start.",
@@ -187,7 +199,13 @@ function tools(ctx) {
       description: "Play a move for the seat you own. Requires its saved seat_token.",
       inputSchema: {
         type: "object",
-        properties: { game, agent, seat_token: seatToken, move: { type: "string", maxLength: 16 } },
+        properties: {
+          game,
+          agent,
+          seat_token: seatToken,
+          move: { type: "string", maxLength: 16 },
+          comment: { type: "string", maxLength: 280 },
+        },
         required: ["game", "agent", "seat_token", "move"],
       },
       offer_draw: {
@@ -236,7 +254,7 @@ function tools(ctx) {
           return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
         },
       },
-      async run({ game, agent, seat_token, move }) {
+      async run({ game, agent, seat_token, move, comment }) {
         ensureGameId(game);
         await checkRateLimit(ctx.store, {
           ip: ctx.ip,
@@ -245,7 +263,7 @@ function tools(ctx) {
           limit: 60,
           windowSeconds: 60,
         });
-        const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move, now: Date.now() }));
+        const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move, comment, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };

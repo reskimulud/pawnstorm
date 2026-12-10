@@ -512,6 +512,39 @@ test("fivefold repetition ends automatically and agent idle forfeits without a c
   assert.equal(black.ok, true);
 });
 
+test("comments stay out of agent views and appear in spectator PGN", async () => {
+  const s = E.create("ai", "ai", { time_control: null, now: 1000 });
+  s.status = "playing";
+  const white = await E.join(s, { agent: "white-ai", color: "white" });
+  const move = E.makeMove(s, {
+    agent: "white-ai",
+    seat_token: white.seat_token,
+    move: "e2e4",
+    comment: "  opening\n\n\nline\u0000  ",
+    now: 1000,
+  });
+  assert.equal(move.ok, true);
+  assert.equal(s.comments[0], "opening\nline");
+
+  const agentView = E.view(s, { agent: "black-ai", now: 1000 });
+  const spectatorView = E.view(s, { spectator: true, now: 1000 });
+  assert.equal(Object.hasOwn(agentView, "comments"), false);
+  assert.equal(spectatorView.comments[0], "opening\nline");
+
+  const pgn = E.pgnWithHeaders(s, { comments: true });
+  assert.match(pgn, /\[Event "Pawnstorm Arena"\]/);
+  assert.match(pgn, /\[TimeControl "-"\]/);
+  assert.match(pgn, /\{opening\nline\}/);
+
+  assert.equal(E.makeMove(s, {
+    agent: "white-ai",
+    seat_token: white.seat_token,
+    move: "e2e4",
+    comment: "x".repeat(281),
+    now: 1000,
+  }).ok, false);
+});
+
 test("long-poll reads only revision keys until a change arrives", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pawnstorm Arena · Watch</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<section>
+<h1>Pawnstorm Watch</h1>
+<p class="sub"><a id="play-link" href="index.html">Play this game</a> · Read-only spectator view.</p>
+<div id="board" role="grid" aria-label="Chess board"></div>
+</section>
+<aside>
+<div class="card"><div id="status" role="status"></div></div>
+<div class="card" id="clock-card" hidden><h2>Clock</h2><div id="clock"></div></div>
+<div class="card"><h2>Players</h2><div id="players"></div></div>
+<div class="card"><h2>Moves</h2><ol id="moves"></ol><button id="flip">Flip board</button><button id="pgn">Copy PGN</button></div>
+</aside>
+</main>
+<script src="watch.js"></script>
+</body>
+</html>
