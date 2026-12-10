@@ -1,95 +1,127 @@
 /* MCP over HTTP (streamable, stateless): JSON-RPC in, JSON out. The game id is a tool argument. */
 const crypto = require("crypto");
+const { waitUntil } = require("@vercel/functions");
 const E = require("./_engine");
 const store = require("./_store");
+const { mutate, ConflictError } = require("./_mutation");
+const { notifyTurn } = require("./game");
 
-async function load(game) {
+const MAX_BODY = 8192;
+
+async function load(storeImpl, game) {
   if (!game) throw new Error("Provide 'game' (the id returned by create_game).");
-  const s = await store.get(String(game));
+  const s = await storeImpl.get(String(game));
   if (!s) throw new Error(`No game '${game}'. It may have expired (7 days).`);
   return s;
 }
 
 const game = { type: "string", description: "Game id from create_game." };
 const agent = { type: "string", description: "Your unique agent name; it owns the seat you claim." };
+const seatToken = { type: "string", description: "The seat_token returned once when the seat was claimed or created." };
 const seat = { type: "string", enum: ["human", "ai"] };
 
-const TOOLS = {
-  create_game: {
-    description: "Create a game. Get an id back, then pass it to the other tools.",
-    inputSchema: { type: "object", properties: { white: seat, black: seat } },
-    async run({ white, black }, ctx) {
-      const s = E.create(white, black);
-      const id = crypto.randomBytes(5).toString("hex");
-      await store.set(id, s);
-      return { ok: true, id, ...E.view(s, { url: ctx.url(id) }) };
-    },
-  },
-  get_state: {
-    description: "Board (FEN), PGN, turn, history, seats, result, legal moves and the next call to make.",
-    inputSchema: { type: "object", properties: { game, agent }, required: ["game"] },
-    async run({ game, agent }, ctx) {
-      return { ok: true, ...E.view(await load(game), { agent, url: ctx.url(game) }) };
-    },
-  },
-  get_legal_moves: {
-    description: "Legal moves for the side to move, as SAN and UCI.",
-    inputSchema: { type: "object", properties: { game }, required: ["game"] },
-    async run({ game }) {
-      const v = E.view(await load(game), {});
-      return { ok: true, turn: v.turn, game_over: v.game_over, legal_moves: v.legal_moves };
-    },
-  },
-  join_game: {
-    description: "Claim an open AI seat. Optional webhook (public https) gets POSTed on every turn change.",
-    inputSchema: {
-      type: "object",
-      properties: { game, agent, color: { type: "string", enum: ["white", "black", "any"] }, webhook: { type: "string", description: "Public https URL to POST {event:'your_turn'} to." } },
-      required: ["game", "agent"],
-    },
-    async run({ game, agent, color, webhook }, ctx) {
-      const s = await load(game);
-      const out = E.join(s, { agent, color, webhook });
-      if (out.ok) await store.set(game, s);
-      return { ...out, id: game, ...E.view(s, { agent, url: ctx.url(game) }) };
-    },
-  },
-  make_move: {
-    description: "Play a move for the AI seat you own. SAN (Nf3) or UCI (e7e8q).",
-    inputSchema: { type: "object", properties: { game, agent, move: { type: "string" } }, required: ["game", "agent", "move"] },
-    async run({ game, agent, move }, ctx) {
-      const s = await load(game);
-      const out = E.makeMove(s, { agent, move });
-      if (out.ok) await store.set(game, s);
-      return { ...out, id: game, ...E.view(s, { agent, url: ctx.url(game) }) };
-    },
-  },
-  resign: {
-    description: "Resign for the AI seat you own.",
-    inputSchema: { type: "object", properties: { game, agent }, required: ["game", "agent"] },
-    async run({ game, agent }) {
-      const s = await load(game);
-      const out = E.resign(s, { agent });
-      if (out.ok) await store.set(game, s);
-      return { ...out, id: game };
-    },
-  },
-  new_game: {
-    description: "Reset the board. keep_agents:true lets the same agents keep their seats (rematch).",
-    inputSchema: { type: "object", properties: { game, white: seat, black: seat, keep_agents: { type: "boolean" } }, required: ["game"] },
-    async run({ game, white, black, keep_agents }, ctx) {
-      const s = await load(game);
-      E.newGame(s, { white, black, keep_agents });
-      await store.set(game, s);
-      return { ok: true, id: game, ...E.view(s, { url: ctx.url(game) }) };
-    },
-  },
-};
+function scheduleNotify(ctx, id, state) {
+  const pending = notifyTurn(id, state, ctx.url(id), {
+    fetchImpl: ctx.fetchImpl,
+    lookup: ctx.lookup,
+  });
+  if (ctx.waitUntil) ctx.waitUntil(pending);
+  else pending.catch(() => {});
+}
 
-const LIST = Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema }));
+function tools(ctx) {
+  return {
+    create_game: {
+      description: "Create a game. Human seats receive one-time seat_tokens in the response.",
+      inputSchema: { type: "object", properties: { white: seat, black: seat } },
+      async run({ white, black }) {
+        const s = E.create(white, black);
+        const id = crypto.randomBytes(5).toString("hex");
+        await ctx.store.set(id, s);
+        return { ok: true, id, seat_tokens: E.issuedTokens(s), ...E.view(s, { url: ctx.url(id) }) };
+      },
+    },
+    get_state: {
+      description: "Board (FEN), PGN, turn, history, seats, revision, result, legal moves and the next call to make.",
+      inputSchema: { type: "object", properties: { game, agent }, required: ["game"] },
+      async run({ game, agent }) {
+        return { ok: true, ...E.view(await load(ctx.store, game), { agent, url: ctx.url(game) }) };
+      },
+    },
+    get_legal_moves: {
+      description: "Legal moves for the side to move, as SAN and UCI.",
+      inputSchema: { type: "object", properties: { game }, required: ["game"] },
+      async run({ game }) {
+        const v = E.view(await load(ctx.store, game), {});
+        return { ok: true, turn: v.turn, game_over: v.game_over, legal_moves: v.legal_moves };
+      },
+    },
+    join_game: {
+      description: "Claim an open AI seat. Save the one-time seat_token and webhook_secret returned.",
+      inputSchema: {
+        type: "object",
+        properties: {
+          game,
+          agent,
+          color: { type: "string", enum: ["white", "black", "any"] },
+          webhook: { type: "string", description: "Public https URL to POST {event:'your_turn'} to." },
+        },
+        required: ["game", "agent"],
+      },
+      async run({ game, agent, color, webhook }) {
+        const result = await mutate(ctx.store, game, (s) => E.join(s, { agent, color, webhook, lookup: ctx.lookup }));
+        if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
+        if (result.out.ok) scheduleNotify(ctx, game, result.state);
+        return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
+      },
+    },
+    make_move: {
+      description: "Play a move for the seat you own. Requires its saved seat_token.",
+      inputSchema: {
+        type: "object",
+        properties: { game, agent, seat_token: seatToken, move: { type: "string", maxLength: 16 } },
+        required: ["game", "agent", "seat_token", "move"],
+      },
+      async run({ game, agent, seat_token, move }) {
+        const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move }));
+        if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
+        if (result.out.ok) scheduleNotify(ctx, game, result.state);
+        return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
+      },
+    },
+    resign: {
+      description: "Resign for your seat. Requires its saved seat_token.",
+      inputSchema: {
+        type: "object",
+        properties: { game, agent, seat_token: seatToken },
+        required: ["game", "agent", "seat_token"],
+      },
+      async run({ game, agent, seat_token }) {
+        const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token }));
+        if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
+        return { ...result.out, id: game };
+      },
+    },
+    new_game: {
+      description: "Reset the board. Requires any seat_token from this game.",
+      inputSchema: {
+        type: "object",
+        properties: { game, seat_token: seatToken, white: seat, black: seat, keep_agents: { type: "boolean" } },
+        required: ["game", "seat_token"],
+      },
+      async run({ game, seat_token, white, black, keep_agents }) {
+        const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents }));
+        if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
+        if (result.out.ok) scheduleNotify(ctx, game, result.state);
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+      },
+    },
+  };
+}
+
 const fail = (id, code, message) => ({ jsonrpc: "2.0", id, error: { code, message } });
 
-async function one(msg, ctx) {
+async function one(msg, ctx, TOOLS) {
   const { id, method, params } = msg || {};
   const notify = id === undefined || id === null;
   if (method === "initialize") {
@@ -98,60 +130,115 @@ async function one(msg, ctx) {
       result: {
         protocolVersion: (params && params.protocolVersion) || "2025-06-18",
         capabilities: { tools: {} },
-        serverInfo: { name: "pawnstorm", version: "1.1.0" },
+        serverInfo: { name: "pawnstorm", version: "1.2.0" },
       },
     };
   }
   if (typeof method === "string" && method.startsWith("notifications/")) return null;
   if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
-  if (method === "tools/list") return { jsonrpc: "2.0", id, result: { tools: LIST } };
+  if (method === "tools/list") {
+    const list = Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema }));
+    return { jsonrpc: "2.0", id, result: { tools: list } };
+  }
   if (method === "tools/call") {
     const name = params && params.name;
     const tool = TOOLS[name];
     if (!tool) return fail(id, -32602, `Unknown tool '${name}'.`);
     try {
-      const out = await tool.run((params && params.arguments) || {}, ctx);
+      const out = await tool.run((params && params.arguments) || {});
       return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: JSON.stringify(out) }], isError: out.ok === false } };
     } catch (e) {
-      return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: String((e && e.message) || e) }], isError: true } };
+      if (e instanceof ConflictError) throw e;
+      console.error(e);
+      return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: e instanceof store.StorageError ? "storage error" : String((e && e.message) || e) }], isError: true } };
     }
   }
   if (notify) return null;
   return fail(id, -32601, `Unknown method '${method}'.`);
 }
 
-module.exports = async (req, res) => {
-  if (req.method === "GET") {
-    res.setHeader("Allow", "POST");
-    return json(res, 405, { error: "MCP endpoint: send JSON-RPC over POST." });
-  }
-  if (req.method !== "POST") {
-    res.setHeader("Allow", "POST");
-    return json(res, 405, { error: "Use POST." });
-  }
-  if (!store.ready()) return json(res, 500, { error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
-  let msg;
-  try {
-    msg = typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body;
-  } catch (e) {
-    return json(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
-  }
-  try {
-    const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
-    const ctx = { url: (gid) => `${origin}/api/game?g=${gid}` };
-    const out = Array.isArray(msg) ? (await Promise.all(msg.map((m) => one(m, ctx)))).filter(Boolean) : await one(msg, ctx);
-    if (out === null) {
-      res.statusCode = 202;
-      return res.end();
-    }
-    return json(res, 200, out);
-  } catch (e) {
-    return json(res, 500, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32603, message: String((e && e.message) || e) } });
-  }
-};
+function cors(res) {
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+}
 
 function json(res, code, body) {
   res.statusCode = code;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
   res.end(JSON.stringify(body));
 }
+
+function parseBody(req) {
+  const length = Number(req.headers["content-length"] || 0);
+  if (Number.isFinite(length) && length > MAX_BODY) throw new RangeError("Request body exceeds 8 KB.");
+  if (req.body === undefined || req.body === null || req.body === "") return {};
+  let raw;
+  if (typeof req.body === "string") raw = req.body;
+  else if (Buffer.isBuffer(req.body)) raw = req.body.toString("utf8");
+  else raw = JSON.stringify(req.body);
+  if (Buffer.byteLength(raw, "utf8") > MAX_BODY) throw new RangeError("Request body exceeds 8 KB.");
+  try {
+    return typeof req.body === "object" && !Buffer.isBuffer(req.body) ? req.body : JSON.parse(raw);
+  } catch (e) {
+    throw new SyntaxError("Invalid JSON body.");
+  }
+}
+
+function createMcpHandler(options = {}) {
+  const storeImpl = options.store || store;
+  const waitUntilImpl = options.waitUntil || waitUntil;
+  const fetchImpl = options.fetchImpl || fetch;
+  const lookup = options.lookup;
+
+  return async (req, res) => {
+    cors(res);
+    if (req.method === "OPTIONS") return res.end();
+    if (req.method === "GET") {
+      res.setHeader("Allow", "POST, OPTIONS");
+      return json(res, 405, { error: "MCP endpoint: send JSON-RPC over POST." });
+    }
+    if (req.method !== "POST") {
+      res.setHeader("Allow", "POST, OPTIONS");
+      return json(res, 405, { error: "Use POST." });
+    }
+    if (!storeImpl.ready()) return json(res, 500, { error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
+    let msg;
+    try {
+      msg = parseBody(req);
+    } catch (e) {
+      return json(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32700, message: e.message } });
+    }
+    try {
+      const origin = "https://" + (req.headers["x-forwarded-host"] || req.headers.host);
+      const ctx = {
+        store: storeImpl,
+        waitUntil: waitUntilImpl,
+        fetchImpl,
+        lookup,
+        url: (gid) => `${origin}/api/game?g=${gid}`,
+      };
+      const TOOLS = tools(ctx);
+      const out = Array.isArray(msg)
+        ? await (async () => {
+          const responses = [];
+          for (const m of msg) responses.push(await one(m, ctx, TOOLS));
+          return responses.filter(Boolean);
+        })()
+        : await one(msg, ctx, TOOLS);
+      if (out === null) {
+        res.statusCode = 202;
+        return res.end();
+      }
+      return json(res, 200, out);
+    } catch (e) {
+      if (e instanceof ConflictError) return json(res, 409, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32000, message: "conflict, retry" } });
+      console.error(e);
+      return json(res, 500, { jsonrpc: "2.0", id: (msg && msg.id) ?? null, error: { code: -32603, message: "storage error" } });
+    }
+  };
+}
+
+const handler = createMcpHandler();
+module.exports = handler;
+module.exports.createMcpHandler = createMcpHandler;

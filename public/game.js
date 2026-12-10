@@ -6,6 +6,24 @@ const $ = (id) => document.getElementById(id);
 let GID = new URLSearchParams(location.search).get("g");
 let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0, promo = null;
 
+const tokenKey = (id) => `pawnstorm:seat:${id}`;
+function storedTokens() {
+  if (!GID) return {};
+  try { return JSON.parse(localStorage.getItem(tokenKey(GID)) || "{}"); }
+  catch (e) { return {}; }
+}
+function saveTokens(tokens) {
+  if (!GID || !tokens || !Object.keys(tokens).length) return;
+  const current = storedTokens();
+  localStorage.setItem(tokenKey(GID), JSON.stringify({ ...current, ...tokens }));
+}
+function seatToken(color) {
+  return storedTokens()[color];
+}
+function anySeatToken() {
+  return seatToken("w") || seatToken("b");
+}
+
 function flash(text) {
   flashText = text;
   render();
@@ -21,12 +39,18 @@ const show = (out) => {
 async function post(body) {
   if (busy) return { ok: false, error: "Still working, retry." };
   busy = true;
+  const payload = { ...body };
+  if (!payload.seat_token && payload.action === "move" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
+  if (!payload.seat_token && payload.action === "resign" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
+  if (!payload.seat_token && payload.action === "new") payload.seat_token = anySeatToken();
   try {
     const r = await fetch(`/api/game?g=${GID || ""}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     const out = await r.json();
-    if (body.action === "create" && out.id) { GID = out.id; history.replaceState(null, "", "?g=" + GID); }
+    if (payload.action === "create" && out.id) { GID = out.id; history.replaceState(null, "", "?g=" + GID); }
+    if (out.seat_tokens) saveTokens(out.seat_tokens);
+    if (out.seat_token && out.you_play) saveTokens({ [out.you_play]: out.seat_token });
     if (out.fen) version++;
     return show(out);
   } catch (e) {
@@ -35,13 +59,13 @@ async function post(body) {
 }
 
 /* Cheap fingerprint: rerender only when the game actually moved or seats changed. */
-const sig = (s) => s && [s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.b.type, s.seats.b.agent].join("|");
+const sig = (s) => s && [s.rev, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.b.type, s.seats.b.agent].join("|");
 
 async function pull() {
   if (!GID || busy) return;
   const v = version;
   try {
-    const out = await (await fetch(`/api/game?g=${GID}&since=${S ? S.ply : 0}&wait=6`)).json();
+    const out = await (await fetch(`/api/game?g=${GID}&since=${S ? S.rev : 0}&wait=6`)).json();
     if (v !== version) return; // a POST landed while we were waiting; its response is newer
     if (out.fen) { if (sig(out) !== sig(S)) { S = out; render(); } }
     else if (out.error) flash(out.error);
@@ -135,7 +159,7 @@ function click(sq) {
   if (selected && selected !== sq) {
     const moves = S.legal_moves.filter((x) => x.uci.startsWith(selected + sq));
     if (moves.length > 1) { promo = { from: selected, to: sq }; return render(); }
-    if (moves.length === 1) return post({ action: "move", agent: "human", move: moves[0].uci });
+    if (moves.length === 1) return post({ action: "move", move: moves[0].uci });
   }
   selected = S.legal_moves.some((m) => m.uci.startsWith(sq)) ? sq : null;
   render();
@@ -144,14 +168,15 @@ function click(sq) {
 /* WebMCP (navigator.modelContext) for agents holding this tab; same actions as the HTTP API. */
 const obj = (properties = {}, required = []) => ({ type: "object", properties, required });
 const agentProp = { type: "string", description: "Your unique agent name, used to claim and keep your seat." };
+const seatTokenProp = { type: "string", description: "The one-time seat_token saved when you claimed your seat." };
 const seatEnum = { type: "string", enum: ["human", "ai"] };
 const TOOLS = [
   ["get_game_state", "state", "Get the board (FEN), PGN, turn, seats, result and legal moves.", obj()],
   ["get_legal_moves", "state", "List legal moves for the side to move (SAN and UCI).", obj()],
   ["join_game", "join", "Claim an open AI seat. Two different agents can each claim one side.", obj({ agent: agentProp, color: { type: "string", enum: ["white", "black", "any"] } }, ["agent"])],
-  ["make_move", "move", "Play a move for the side to move if it is an AI seat you own. SAN (Nf3) or UCI (e7e8q).", obj({ move: { type: "string" }, agent: agentProp }, ["move", "agent"])],
-  ["resign", "resign", "Resign the game for your seat.", obj({ agent: agentProp }, ["agent"])],
-  ["new_game", "new", "Start a new game and set each seat to human or ai.", obj({ white: seatEnum, black: seatEnum })],
+  ["make_move", "move", "Play a move for the side to move if it is an AI seat you own. Requires your saved seat_token.", obj({ move: { type: "string", maxLength: 16 }, agent: agentProp, seat_token: seatTokenProp }, ["move", "agent", "seat_token"])],
+  ["resign", "resign", "Resign the game for your seat. Requires your saved seat_token.", obj({ agent: agentProp, seat_token: seatTokenProp }, ["agent", "seat_token"])],
+  ["new_game", "new", "Start a new game. Requires any seat_token from this game.", obj({ white: seatEnum, black: seatEnum, seat_token: seatTokenProp }, ["seat_token"])],
 ].map(([name, action, description, inputSchema]) => ({
   name, description, inputSchema,
   async execute(args) {
@@ -172,11 +197,18 @@ function registerWebMCP() {
 
 /* Controls */
 function setSeats(white, black) { return post({ action: "new", white, black }); }
-$("sw").onchange = (e) => setSeats(e.target.value, S ? S.seats.b.type : "ai");
-$("sb").onchange = (e) => setSeats(S ? S.seats.w.type : "human", e.target.value);
+function changeSeats(e, white, black) {
+  if (S && S.ply > 0 && !confirm("Reset the game and discard the current moves?")) {
+    e.target.value = e.target.id === "sw" ? S.seats.w.type : S.seats.b.type;
+    return;
+  }
+  setSeats(white, black);
+}
+$("sw").onchange = (e) => changeSeats(e, e.target.value, S ? S.seats.b.type : "ai");
+$("sb").onchange = (e) => changeSeats(e, S ? S.seats.w.type : "human", e.target.value);
 $("new").onclick = () => setSeats(S ? S.seats.w.type : "human", S ? S.seats.b.type : "ai");
 $("rematch").onclick = () => post({ action: "new", keep_agents: true });
-$("res").onclick = () => post({ action: "resign", agent: "human" });
+$("res").onclick = () => post({ action: "resign" });
 $("copy").onclick = async () => {
   const url = `${location.origin}/api/game?g=${GID}&format=agent`;
   try { await navigator.clipboard.writeText(url); flash("Copied: " + url); }
@@ -195,7 +227,7 @@ document.querySelectorAll("#promo button").forEach((b) => {
     if (!promo) return;
     const move = promo.from + promo.to + b.dataset.p;
     promo = null;
-    post({ action: "move", agent: "human", move });
+    post({ action: "move", move });
   };
 });
 
@@ -206,7 +238,7 @@ document.querySelectorAll("#promo button").forEach((b) => {
   render();
   $("mcp").textContent = registerWebMCP() ? "WebMCP tools are live." : "Tools are on the HTTP API; WebMCP is not detected here.";
   for (;;) {
-    if (document.hidden) await new Promise((r) => setTimeout(r, 1500));
+    if (document.hidden || busy || !GID) await new Promise((r) => setTimeout(r, 300));
     else await pull();
   }
 })();
