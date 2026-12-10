@@ -7,7 +7,10 @@ const { mutate, ConflictError } = require("./_mutation");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
 
-const ACTIONS = ["state", "create", "join", "ready", "unready", "leave", "start", "move", "resign", "new"];
+const ACTIONS = [
+  "state", "create", "join", "ready", "unready", "leave", "start",
+  "move", "resign", "new", "offer_draw", "accept_draw", "decline_draw", "claim_draw",
+];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
 const POLL_INTERVAL = 1000;
@@ -163,20 +166,18 @@ function createGameHandler(options = {}) {
         const since = req.query.since === undefined ? null : Number(req.query.since);
         const wait = Math.min(Number(req.query.wait) || 0, MAX_WAIT);
         if (since !== null && (!Number.isInteger(since) || since < 0)) return json(res, 400, { ok: false, error: "since must be a non-negative integer revision." });
-        const clockResult = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+        const clockResult = await mutate(storeImpl, id, (current) => E.resolveLazy(current, now()));
         s = clockResult.state;
         let timeout = !!clockResult.out.timeout;
         let currentRev = s.rev || 0;
         const until = now() + wait * 1000;
         while (!timeout && since !== null && wait > 0 && currentRev <= since && now() < until) {
           const pollNow = now();
-          const clock = E.clockView(s, pollNow);
-          const turn = s.status === "playing" ? E.view(s, { now: pollNow }).turn : null;
-          const remaining = clock && turn ? clock[`${turn}_ms`] : null;
-          const deadlineWait = remaining === null ? POLL_INTERVAL : remaining;
+          const deadline = E.nextDeadline(s, pollNow);
+          const deadlineWait = deadline === null ? POLL_INTERVAL : Math.max(0, deadline - pollNow);
           const sleepFor = Math.min(POLL_INTERVAL, deadlineWait, Math.max(0, until - now()));
           await sleepImpl(sleepFor);
-          const nextClock = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+          const nextClock = await mutate(storeImpl, id, (current) => E.resolveLazy(current, now()));
           s = nextClock.state;
           timeout = !!nextClock.out.timeout;
           currentRev = s.rev || 0;
@@ -189,7 +190,13 @@ function createGameHandler(options = {}) {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
         }
-        return json(res, 200, { ok: true, id, changed: since === null ? true : currentRev > since, timeout, ...v });
+        return json(res, 200, {
+          ok: true, id,
+          changed: since === null ? true : currentRev > since,
+          timeout,
+          idle_forfeit: !!s.idle_forfeit,
+          ...v,
+        });
       }
 
       if (req.method !== "POST") {
@@ -239,18 +246,27 @@ function createGameHandler(options = {}) {
       if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
       if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
       if (action === "state") {
-        const result = await mutate(storeImpl, id, (s) => E.resolveClock(s, now()));
+        const result = await mutate(storeImpl, id, (s) => E.resolveLazy(s, now()));
         if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-        return json(res, 200, { ok: true, id, timeout: !!result.out.timeout, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
+        return json(res, 200, {
+          ok: true, id,
+          timeout: !!result.out.timeout,
+          idle_forfeit: !!result.state.idle_forfeit,
+          ...E.view(result.state, { agent: body.agent, url, now: now() }),
+        });
       }
       const result = await mutate(storeImpl, id, (s) => {
-        const clockOut = E.resolveClock(s, now());
-        if (clockOut.timeout) return clockOut;
+        const lazyOut = E.resolveLazy(s, now());
+        if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
         if (action === "join") return E.join(s, { ...body, lookup });
         if (action === "ready") return E.ready(s, { ...body, now: now() });
         if (action === "unready") return E.unready(s, body);
         if (action === "leave") return E.leave(s, body);
         if (action === "start") return E.start(s, { ...body, now: now() });
+        if (action === "offer_draw") return E.offerDraw(s, { ...body, now: now() });
+        if (action === "accept_draw") return E.respondDraw(s, { ...body, decision: "accept", now: now() });
+        if (action === "decline_draw") return E.respondDraw(s, { ...body, decision: "decline", now: now() });
+        if (action === "claim_draw") return E.claimDraw(s, { ...body, now: now() });
         if (action === "move") return E.makeMove(s, { ...body, now: now() });
         if (action === "resign") return E.resign(s, { ...body, now: now() });
         if (action === "new") return E.newGame(s, { ...body, now: now() });

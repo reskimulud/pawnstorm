@@ -394,6 +394,64 @@ test("long-poll wakes at the current player's clock deadline", async () => {
   assert.deepEqual(sleeps, [1000, 1000, 500]);
 });
 
+test("draw offers expire, are limited to three, and can be accepted", async () => {
+  const s = E.create("ai", "ai", { time_control: null, now: 1000 });
+  s.status = "playing";
+  const white = await E.join(s, { agent: "white-ai", color: "white" });
+  const black = await E.join(s, { agent: "black-ai", color: "black" });
+
+  for (let i = 0; i < 3; i++) {
+    assert.equal(E.offerDraw(s, { seat_token: white.seat_token, now: 1000 + i }).ok, true);
+    assert.equal(E.respondDraw(s, { seat_token: black.seat_token, decision: "decline", now: 1000 + i }).ok, true);
+  }
+  assert.equal(E.offerDraw(s, { seat_token: white.seat_token, now: 2000 }).ok, false);
+
+  assert.equal(E.offerDraw(s, { seat_token: black.seat_token, now: 3000 }).ok, true);
+  assert.equal(E.resolveDrawOffer(s, 63001).draw_expired, true);
+  assert.equal(s.draw_offer, null);
+
+  assert.equal(E.offerDraw(s, { seat_token: black.seat_token, now: 70000 }).ok, true);
+  assert.equal(E.respondDraw(s, { seat_token: white.seat_token, decision: "accept", now: 70001 }).ok, true);
+  assert.equal(s.status, "finished");
+  assert.equal(s.result, "Draw by agreement.");
+});
+
+test("players can claim 50-move and threefold repetition draws", async () => {
+  const fifty = E.create("ai", "ai", { time_control: null, now: 1000 });
+  fifty.status = "playing";
+  const fiftyWhite = await E.join(fifty, { agent: "white-ai", color: "white" });
+  fifty.moves = Array.from({ length: 25 }, () => ["Nf3", "Nf6", "Ng1", "Ng8"]).flat();
+  assert.equal(E.claimDraw(fifty, { seat_token: fiftyWhite.seat_token, now: 2000 }).ok, true);
+  assert.equal(fifty.result, "Draw by 50-move rule.");
+
+  const repetition = E.create("ai", "ai", { time_control: null, now: 1000 });
+  repetition.status = "playing";
+  const repetitionWhite = await E.join(repetition, { agent: "white-ai", color: "white" });
+  repetition.moves = ["Nf3", "Nf6", "Ng1", "Ng8", "Nf3", "Nf6", "Ng1", "Ng8"];
+  assert.equal(E.claimDraw(repetition, { seat_token: repetitionWhite.seat_token, now: 2000 }).ok, true);
+  assert.equal(repetition.result, "Draw by threefold repetition.");
+});
+
+test("fivefold repetition ends automatically and agent idle forfeits without a clock", async () => {
+  const repetition = E.create("ai", "ai", { time_control: null, now: 1000 });
+  repetition.status = "playing";
+  repetition.moves = Array.from({ length: 10 }, () => ["Nf3", "Nf6", "Ng1", "Ng8"]).flat();
+  const automatic = E.resolveLazy(repetition, 2000);
+  assert.equal(automatic.ok, true);
+  assert.equal(repetition.status, "finished");
+  assert.equal(repetition.result, "Draw by fivefold repetition.");
+
+  const idle = E.create("human", "ai", { time_control: null, color_pref: "white", now: 1000 });
+  idle.status = "playing";
+  const whiteToken = E.issuedTokens(idle).w;
+  const black = await E.join(idle, { agent: "black-ai", color: "black" });
+  assert.equal(E.makeMove(idle, { seat_token: whiteToken, move: "e2e4", now: 1000 }).ok, true);
+  assert.equal(E.resolveLazy(idle, 901000).idle_forfeit, true);
+  assert.equal(idle.status, "finished");
+  assert.equal(idle.idle_forfeit, "b");
+  assert.equal(black.ok, true);
+});
+
 test("MCP batch mutations run sequentially", async () => {
   const store = new MemoryStore();
   const handler = createMcpHandler({ store, waitUntil: () => {} });

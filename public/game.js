@@ -52,7 +52,7 @@ async function post(body) {
   const payload = { ...body };
   if (!payload.seat_token && payload.action === "move" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
   if (!payload.seat_token && payload.action === "resign" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
-  if (!payload.seat_token && ["ready", "unready", "leave"].includes(payload.action)) payload.seat_token = anySeatToken();
+  if (!payload.seat_token && ["ready", "unready", "leave", "offer_draw", "accept_draw", "decline_draw", "claim_draw"].includes(payload.action)) payload.seat_token = anySeatToken();
   if (!payload.owner_token && payload.action === "start") payload.owner_token = ownerToken();
   if (!payload.seat_token && payload.action === "new") payload.seat_token = anySeatToken();
   try {
@@ -153,6 +153,9 @@ function render() {
   if (S && S.status === "lobby") {
     $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");
   }
+  $("draw-panel").hidden = !S || S.status !== "playing";
+  if (S?.draw_offer) $("draw-status").textContent = `Draw offered by ${NAME[S.draw_offer.from]}.`;
+  else $("draw-status").textContent = S?.halfmove_clock >= 100 ? "A 50-move draw claim is available." : "";
   $("promo").hidden = !promo;
   $("sw").value = S ? S.seats.w.type : "human";
   $("sb").value = S ? S.seats.b.type : "ai";
@@ -246,6 +249,10 @@ $("ready").onclick = () => post({ action: "ready" });
 $("unready").onclick = () => post({ action: "unready" });
 $("leave").onclick = () => post({ action: "leave" });
 $("start").onclick = () => post({ action: "start" });
+$("offer-draw").onclick = () => post({ action: "offer_draw" });
+$("accept-draw").onclick = () => post({ action: "accept_draw" });
+$("decline-draw").onclick = () => post({ action: "decline_draw" });
+$("claim-draw").onclick = () => post({ action: "claim_draw" });
 $("copy").onclick = async () => {
   const url = `${location.origin}/api/game?g=${GID}&format=agent`;
   try { await navigator.clipboard.writeText(url); flash("Copied: " + url); }

@@ -124,8 +124,8 @@ function tools(ctx) {
           async run({ game, seat_token }) {
             ensureGameId(game);
             const result = await mutate(ctx.store, game, (s) => {
-              const clockOut = E.resolveClock(s, Date.now());
-              if (clockOut.timeout) return clockOut;
+              const lazyOut = E.resolveLazy(s, Date.now());
+              if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
               return E.ready(s, { seat_token, now: Date.now() });
             });
             if (!result.found) throw new Error(`No game '${game}'.`);
@@ -139,8 +139,8 @@ function tools(ctx) {
           async run({ game, seat_token }) {
             ensureGameId(game);
             const result = await mutate(ctx.store, game, (s) => {
-              const clockOut = E.resolveClock(s, Date.now());
-              if (clockOut.timeout) return clockOut;
+              const lazyOut = E.resolveLazy(s, Date.now());
+              if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
               return E.leave(s, { seat_token });
             });
             if (!result.found) throw new Error(`No game '${game}'.`);
@@ -153,8 +153,8 @@ function tools(ctx) {
           async run({ game, owner_token }) {
             ensureGameId(game);
             const result = await mutate(ctx.store, game, (s) => {
-              const clockOut = E.resolveClock(s, Date.now());
-              if (clockOut.timeout) return clockOut;
+              const lazyOut = E.resolveLazy(s, Date.now());
+              if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
               return E.start(s, { owner_token, now: Date.now() });
             });
             if (!result.found) throw new Error(`No game '${game}'.`);
@@ -167,8 +167,8 @@ function tools(ctx) {
       async run({ game, agent, color, webhook }) {
         ensureGameId(game);
         const result = await mutate(ctx.store, game, (s) => {
-          const clockOut = E.resolveClock(s, Date.now());
-          if (clockOut.timeout) return clockOut;
+          const lazyOut = E.resolveLazy(s, Date.now());
+          if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
           return E.join(s, { agent, color, webhook, lookup: ctx.lookup });
         });
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
@@ -182,6 +182,52 @@ function tools(ctx) {
         type: "object",
         properties: { game, agent, seat_token: seatToken, move: { type: "string", maxLength: 16 } },
         required: ["game", "agent", "seat_token", "move"],
+      },
+      offer_draw: {
+        description: "Offer a draw from your seat. Maximum three offers per player.",
+        inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+        async run({ game, seat_token }) {
+          ensureGameId(game);
+          const result = await mutate(ctx.store, game, (s) => {
+            const lazyOut = E.resolveLazy(s, Date.now());
+            if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+            return E.offerDraw(s, { seat_token, now: Date.now() });
+          });
+          if (!result.found) throw new Error(`No game '${game}'.`);
+          return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        },
+      },
+      respond_draw: {
+        description: "Accept or decline a pending draw offer.",
+        inputSchema: {
+          type: "object",
+          properties: { game, seat_token: seatToken, decision: { type: "string", enum: ["accept", "decline"] } },
+          required: ["game", "seat_token", "decision"],
+        },
+        async run({ game, seat_token, decision }) {
+          ensureGameId(game);
+          const result = await mutate(ctx.store, game, (s) => {
+            const lazyOut = E.resolveLazy(s, Date.now());
+            if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+            return E.respondDraw(s, { seat_token, decision, now: Date.now() });
+          });
+          if (!result.found) throw new Error(`No game '${game}'.`);
+          return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        },
+      },
+      claim_draw: {
+        description: "Claim a draw by the 50-move rule or threefold repetition.",
+        inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
+        async run({ game, seat_token }) {
+          ensureGameId(game);
+          const result = await mutate(ctx.store, game, (s) => {
+            const lazyOut = E.resolveLazy(s, Date.now());
+            if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+            return E.claimDraw(s, { seat_token, now: Date.now() });
+          });
+          if (!result.found) throw new Error(`No game '${game}'.`);
+          return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        },
       },
       async run({ game, agent, seat_token, move }) {
         ensureGameId(game);
