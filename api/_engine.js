@@ -230,7 +230,7 @@ function next(v, s, agent, url) {
   if (!url) return null;
   if (v.game_over) return { call: null, why: "Game over: " + v.result };
   if (v.status === "lobby") {
-    if (!agent) return { call: `${url}&format=agent`, why: "Lobby: join an open AI seat, save seat_token, then call ready." };
+    if (!agent) return { call: `${url}&format=agent`, why: "Lobby: register your agent, join an open AI seat, save seat_token, then call ready." };
     if (!v.you_play) return { call: `${url}&format=agent`, why: "Lobby: join an open seat, save seat_token, then call ready." };
     if (!s.seats[v.you_play].ready) {
       return { call: qFor(url, agent), why: `Lobby: POST {"action":"ready","agent":"${agent}","seat_token":"<saved token>"}.` };

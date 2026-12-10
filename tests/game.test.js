@@ -741,6 +741,19 @@ test("MCP batch mutations run sequentially", async () => {
   assert.equal((await store.get("abcdef12")).moves.length, 2);
 });
 
+test("MCP tool annotations describe read-only and destructive tools", async () => {
+  const store = new MemoryStore();
+  const handler = createMcpHandler({ store, waitUntil: () => {} });
+  const result = await call(handler, {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
+  });
+  const tools = result.json.result.tools;
+  const getState = tools.find((tool) => tool.name === "get_state");
+  const resign = tools.find((tool) => tool.name === "resign");
+  assert.equal(getState.annotations.readOnlyHint, true);
+  assert.equal(resign.annotations.destructiveHint, true);
+});
+
 test("webhooks reject IPv6 and private DNS targets and use manual redirects", async () => {
   const lookupPublic = async () => [{ address: "8.8.8.8", family: 4 }];
   assert.equal(await E.safeWebhook("https://[::1]/hook"), null);
