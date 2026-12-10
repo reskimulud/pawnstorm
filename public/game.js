@@ -46,13 +46,15 @@ const show = (out) => {
   return out;
 };
 
-async function post(body) {
+async function post(body, spectator = true) {
   if (busy) return { ok: false, error: "Still working, retry." };
   busy = true;
   const payload = { ...body };
+  if (spectator) payload.spectator = true;
+  if (payload.action === "move" && $("comment").value) payload.comment = $("comment").value;
   if (!payload.seat_token && payload.action === "move" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
   if (!payload.seat_token && payload.action === "resign" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
-  if (!payload.seat_token && ["ready", "unready", "leave"].includes(payload.action)) payload.seat_token = anySeatToken();
+  if (!payload.seat_token && ["ready", "unready", "leave", "offer_draw", "accept_draw", "decline_draw", "claim_draw"].includes(payload.action)) payload.seat_token = anySeatToken();
   if (!payload.owner_token && payload.action === "start") payload.owner_token = ownerToken();
   if (!payload.seat_token && payload.action === "new") payload.seat_token = anySeatToken();
   try {
@@ -60,11 +62,16 @@ async function post(body) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     const out = await r.json();
-    if (payload.action === "create" && out.id) { GID = out.id; history.replaceState(null, "", "?g=" + GID); }
+    if (payload.action === "create" && out.id) {
+      GID = out.id;
+      history.replaceState(null, "", "?g=" + GID);
+      $("watch-link").href = `watch.html?g=${GID}`;
+    }
     if (out.seat_tokens) saveTokens(out.seat_tokens);
     if (out.seat_token && out.you_play) saveTokens({ [out.you_play]: out.seat_token });
     if (out.owner_token) localStorage.setItem(`pawnstorm:owner:${GID}`, out.owner_token);
     if (out.fen) version++;
+    if (payload.action === "move") $("comment").value = "";
     return show(out);
   } catch (e) {
     return show({ error: "Server unreachable: " + e.message });
@@ -80,7 +87,7 @@ async function pull() {
   try {
     const headers = {};
     if (gameEtag) headers["If-None-Match"] = gameEtag;
-    const r = await fetch(`/api/game?g=${GID}&since=${S ? S.rev : 0}&wait=6`, { headers });
+    const r = await fetch(`/api/game?g=${GID}&since=${S ? S.rev : 0}&wait=6&spectator=1`, { headers });
     if (r.status === 304) return;
     const nextEtag = r.headers.get("ETag");
     if (nextEtag) gameEtag = nextEtag;
@@ -159,6 +166,9 @@ function render() {
   if (S && S.status === "lobby") {
     $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");
   }
+  $("draw-panel").hidden = !S || S.status !== "playing";
+  if (S?.draw_offer) $("draw-status").textContent = `Draw offered by ${NAME[S.draw_offer.from]}.`;
+  else $("draw-status").textContent = S?.halfmove_clock >= 100 ? "A 50-move draw claim is available." : "";
   $("promo").hidden = !promo;
   $("sw").value = S ? S.seats.w.type : "human";
   $("sb").value = S ? S.seats.b.type : "ai";
@@ -172,6 +182,18 @@ function render() {
     const li = document.createElement("li");
     li.textContent = `${i / 2 + 1}. ${h[i]} ${h[i + 1] || ""}`;
     ol.append(li);
+    if (S.comments?.[i]) {
+      const comment = document.createElement("li");
+      comment.className = "comment";
+      comment.textContent = S.comments[i];
+      ol.append(comment);
+    }
+    if (S.comments?.[i + 1]) {
+      const comment = document.createElement("li");
+      comment.className = "comment";
+      comment.textContent = S.comments[i + 1];
+      ol.append(comment);
+    }
   }
   ol.scrollTop = ol.scrollHeight;
 }
@@ -219,7 +241,7 @@ const TOOLS = [
 ].map(([name, action, description, inputSchema]) => ({
   name, description, inputSchema,
   async execute(args) {
-    const out = await post({ action, ...(args || {}) });
+    const out = await post({ action, ...(args || {}) }, false);
     return { content: [{ type: "text", text: JSON.stringify(out) }] };
   },
 }));
@@ -252,18 +274,25 @@ $("ready").onclick = () => post({ action: "ready" });
 $("unready").onclick = () => post({ action: "unready" });
 $("leave").onclick = () => post({ action: "leave" });
 $("start").onclick = () => post({ action: "start" });
+$("offer-draw").onclick = () => post({ action: "offer_draw" });
+$("accept-draw").onclick = () => post({ action: "accept_draw" });
+$("decline-draw").onclick = () => post({ action: "decline_draw" });
+$("claim-draw").onclick = () => post({ action: "claim_draw" });
 $("copy").onclick = async () => {
   const url = `${location.origin}/api/game?g=${GID}&format=agent`;
   try { await navigator.clipboard.writeText(url); flash("Copied: " + url); }
   catch (e) { flash(url); }
 };
 $("pgn").onclick = async () => {
-  const text = (S && S.pgn) || "";
+  let text = "";
   try {
+    const r = await fetch(`/api/game?g=${GID}&format=pgn&spectator=1`);
+    text = await r.text();
     await navigator.clipboard.writeText(text);
-    flash(text ? "PGN copied." : "No moves yet.");
-  } catch (e) { flash(text || "No moves yet."); }
+    flash(text ? "PGN copied." : "No PGN.");
+  } catch (e) { flash(text || "Could not export PGN."); }
 };
+if (GID) $("watch-link").href = `watch.html?g=${GID}`;
 
 document.querySelectorAll("#promo button").forEach((b) => {
   b.onclick = () => {

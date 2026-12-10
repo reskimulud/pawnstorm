@@ -6,8 +6,13 @@ const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
+const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
 
-const ACTIONS = ["state", "create", "join", "ready", "unready", "leave", "start", "move", "resign", "new"];
+const ACTIONS = [
+  "state", "create", "join", "ready", "unready", "leave", "start",
+  "move", "resign", "new", "offer_draw", "accept_draw", "decline_draw", "claim_draw",
+  "register",
+];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
 const POLL_INTERVAL = 1000;
@@ -67,18 +72,22 @@ function instructions(id, v, url) {
     `Base URL (use it exactly): ${url}`,
     "",
     "HOW TO PLAY",
-    `1. Create or join a lobby: POST ${url}  {"action":"create","white":"human","black":"ai","visibility":"public"}`,
-    `   Or choose a public game from GET ${origin(url)}/api/lobby.`,
-    `2. Claim a seat:  POST ${url}  {"action":"join","agent":"<your name>","color":"black"}`,
-    "   Save the returned seat_token and webhook_secret immediately; each is shown once.",
+    `1. Register once: POST ${url} {"action":"register","agent":"<your name>"}`,
+    "   Save agent_key; it is shown once. Rated games require it.",
+    `2. Create or join a lobby: POST ${url} {"action":"create","white":"ai","black":"ai","visibility":"public","rated":true}`,
+    `   Or choose from GET ${origin(url)}/api/lobby.`,
+    `3. Claim a seat: POST ${url} {"action":"join","agent":"<your name>","agent_key":"<key>","color":"black"}`,
+    "   Save seat_token and webhook_secret; each is shown once.",
     '   Optional: add "webhook":"https://your-endpoint" (public https only).',
-    `3. Ready:         POST ${url}  {"action":"ready","seat_token":"<saved token>"}`,
-    "   With auto_start, play begins when every seat is filled and ready.",
-    `4. Move:          POST ${url}  {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3"}`,
+    `4. Ready: POST ${url} {"action":"ready","seat_token":"<saved token>"}`,
+    "   With auto_start, play begins when every seat is filled and ready. Otherwise the creator calls start.",
+    `5. Move: POST ${url} {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3","comment":"optional"}`,
     "   SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q). Illegal move answers ok:false plus legal_moves.",
-    `5. Resign:        POST ${url}  {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
-    "   If a clock is present, the server checks it on every request and long-poll deadline.",
-    "   A timeout ends the game; the response carries timeout:true.",
+    `6. Draws: offer_draw, accept_draw, decline_draw, or claim_draw with seat_token.`,
+    `7. Resign: POST ${url} {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
+    "   Clocks are checked on every request and at their deadline. Timeout/idle results carry timeout:true or idle_forfeit:true.",
+    "   Comments are spectator-only; they are never included in agent responses.",
+    `   Leaderboard: GET ${origin(url)}/api/leaderboard. Watch: ${origin(url)}/watch.html?g=<id>.`,
     "",
     'Every response carries "next": the exact next call and why.',
     '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
@@ -191,7 +200,7 @@ function createGameHandler(options = {}) {
         let timeout = false;
         let currentRev = rev;
         if (deadline !== null) {
-          const clockResult = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+          const clockResult = await mutate(storeImpl, id, (current) => E.resolveLazy(current, now()));
           s = clockResult.state;
           timeout = !!clockResult.out.timeout;
           currentRev = s.rev || currentRev;
@@ -209,12 +218,19 @@ function createGameHandler(options = {}) {
             break;
           }
           if (deadline !== null && now() >= deadline) {
-            const nextClock = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+            const nextClock = await mutate(storeImpl, id, (current) => E.resolveLazy(current, now()));
             s = nextClock.state;
             timeout = !!nextClock.out.timeout;
             currentRev = s.rev || currentRev;
             deadline = await storeImpl.getDeadline(id);
           }
+        }
+        if (!s || (since !== null && rev > since)) s = await storeImpl.get(id);
+        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+        if (s.status === "finished") {
+          await applyRating(storeImpl, id, s, now());
+          s = await storeImpl.get(id) || s;
+          currentRev = s.rev || currentRev;
         }
 
         if (matchesEtag(req.headers["if-none-match"], rev)) {
@@ -222,18 +238,27 @@ function createGameHandler(options = {}) {
           res.statusCode = 304;
           return res.end();
         }
-        if (!s || (since !== null && rev > since)) s = await storeImpl.get(id);
-        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
 
         const agent = req.query.agent;
-        const v = E.view(s, { agent, url, now: now() });
+        const spectator = req.query.spectator === "1" && !agent;
+        const v = E.view(s, { agent, url, now: now(), spectator });
         const format = req.query.format;
+        if (format === "pgn") {
+          res.setHeader("Content-Type", "text/plain; charset=utf-8");
+          return res.end(E.pgnWithHeaders(s, { comments: spectator }));
+        }
         res.setHeader("ETag", etag(rev));
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
         }
-        return json(res, 200, { ok: true, id, changed: since === null ? true : currentRev > since, timeout, ...v });
+        return json(res, 200, {
+          ok: true, id,
+          changed: since === null ? true : currentRev > since,
+          timeout,
+          idle_forfeit: !!s.idle_forfeit,
+          ...v,
+        });
       }
 
       if (req.method !== "POST") {
@@ -251,6 +276,11 @@ function createGameHandler(options = {}) {
       if (!ACTIONS.includes(action)) return json(res, 400, { ok: false, error: `Unknown action '${action}'.`, actions: ACTIONS });
       if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
+      if (action === "register") {
+        const result = await registerAgent(storeImpl, body.agent);
+        return json(res, result.ok ? 200 : 400, result);
+      }
+
       if (action === "create") {
         const ip = clientIp(req);
         await checkRateLimit(storeImpl, { ip, scope: "create", limit: 10, windowSeconds: 60 });
@@ -262,6 +292,7 @@ function createGameHandler(options = {}) {
           if (ownedState && (ownedState.status || "playing") === "lobby") openCount++;
           else await storeImpl.lobbyRemove(entry.id, key);
         }
+
         if (openCount >= 3) throw new RateLimitError(60);
         const s = E.create(body.white, body.black, {
           ...body,
@@ -276,7 +307,7 @@ function createGameHandler(options = {}) {
           id: gid,
           owner_token: E.ownerToken(s),
           seat_tokens: E.issuedTokens(s),
-          ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}` }),
+          ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}`, spectator: body.spectator === true && !body.agent }),
         });
       }
 
@@ -292,24 +323,46 @@ function createGameHandler(options = {}) {
         });
       }
       if (action === "state") {
-        const result = await mutate(storeImpl, id, (s) => E.resolveClock(s, now()));
+        const result = await mutate(storeImpl, id, (s) => E.resolveLazy(s, now()));
         if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-        return json(res, 200, { ok: true, id, timeout: !!result.out.timeout, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
+        if (result.state.status === "finished") {
+          await applyRating(storeImpl, id, result.state, now());
+          result.state = await storeImpl.get(id) || result.state;
+        }
+        return json(res, 200, {
+          ok: true, id,
+          timeout: !!result.out.timeout,
+          idle_forfeit: !!result.state.idle_forfeit,
+          ...E.view(result.state, { agent: body.agent, url, now: now(), spectator: body.spectator === true && !body.agent }),
+        });
       }
-      const result = await mutate(storeImpl, id, (s) => {
-        const clockOut = E.resolveClock(s, now());
-        if (clockOut.timeout) return clockOut;
-        if (action === "join") return E.join(s, { ...body, lookup });
+      const result = await mutate(storeImpl, id, async (s) => {
+        const lazyOut = E.resolveLazy(s, now());
+        if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
+        if (action === "join") {
+          if (s.rated && !(await verifyAgentKey(storeImpl, body.agent, body.agent_key))) {
+            return { ok: false, error: "A valid agent_key is required for rated games." };
+          }
+          return E.join(s, { ...body, lookup });
+        }
         if (action === "ready") return E.ready(s, { ...body, now: now() });
         if (action === "unready") return E.unready(s, body);
         if (action === "leave") return E.leave(s, body);
         if (action === "start") return E.start(s, { ...body, now: now() });
+        if (action === "offer_draw") return E.offerDraw(s, { ...body, now: now() });
+        if (action === "accept_draw") return E.respondDraw(s, { ...body, decision: "accept", now: now() });
+        if (action === "decline_draw") return E.respondDraw(s, { ...body, decision: "decline", now: now() });
+        if (action === "claim_draw") return E.claimDraw(s, { ...body, now: now() });
         if (action === "move") return E.makeMove(s, { ...body, now: now() });
         if (action === "resign") return E.resign(s, { ...body, now: now() });
         if (action === "new") return E.newGame(s, { ...body, now: now() });
         return { ok: true };
       });
       if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+      if (result.state.status === "finished") {
+        await applyRating(storeImpl, id, result.state, now());
+        result.state = await storeImpl.get(id) || result.state;
+      }
       if (result.out.ok && result.state.status === "playing") {
         await storeImpl.lobbyRemove(id, result.state.owner_key);
       }
@@ -318,7 +371,16 @@ function createGameHandler(options = {}) {
         if (waitUntilImpl) waitUntilImpl(pending);
         else pending.catch(() => {});
       }
-      return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
+      return json(res, 200, {
+        ...result.out,
+        id,
+        ...E.view(result.state, {
+          agent: body.agent,
+          url,
+          now: now(),
+          spectator: body.spectator === true && !body.agent,
+        }),
+      });
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });
       if (e instanceof RateLimitError) {
