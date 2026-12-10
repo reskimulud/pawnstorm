@@ -10,7 +10,7 @@ const { registerAgent, applyRating } = require("../api/_rating");
 class MemoryStore {
   constructor() {
     this.values = new Map();
-    this.calls = { get: 0, limit: 0 };
+    this.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
   }
 
   ready() {
@@ -23,14 +23,38 @@ class MemoryStore {
     return value ? JSON.parse(JSON.stringify(value)) : null;
   }
 
+  async getRev(id) {
+    this.calls.getRev++;
+    const value = this.values.get(`pawnstorm:${id}:rev`);
+    return value === undefined ? null : Number(value);
+  }
+
+  async getDeadline(id) {
+    this.calls.getDeadline++;
+    const value = this.values.get(`pawnstorm:${id}:deadline`);
+    return value === undefined ? null : Number(value);
+  }
+
   async set(id, state) {
     this.values.set(String(id), JSON.parse(JSON.stringify(state)));
+    this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
+    const deadline = state.clock?.running
+      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
+      : null;
+    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
+    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
   }
 
   async cas(id, state, expectedRev) {
     const current = this.values.get(String(id));
     if (!current || (current.rev || 0) !== expectedRev) return false;
     this.values.set(String(id), JSON.parse(JSON.stringify(state)));
+    this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
+    const deadline = state.clock?.running
+      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
+      : null;
+    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
+    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
     return true;
   }
 
@@ -46,7 +70,6 @@ class MemoryStore {
     const ttl = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
     return [record.count <= max ? 1 : 0, ttl];
   }
-
   async lobbyAdd(id, state) {
     const entries = this.values.get("pawnstorm:lobby") || new Map();
     entries.set(id, state.created_at);
@@ -369,6 +392,43 @@ test("public lobby count is capped per IP and private lobbies stay out of the li
   assert.equal(lobby.json.games.some((game) => game.id === privateGame.json.id), false);
 });
 
+test("new game ids are 20 hex characters and legacy ids remain readable", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await createGame(handler);
+  assert.match(created.id, /^[a-f0-9]{20}$/);
+
+  const legacyState = E.create("human", "ai");
+  await store.set("abcdef12", legacyState);
+  const legacy = await call(handler, { method: "GET", query: { g: "abcdef12" } });
+  assert.equal(legacy.statusCode, 200);
+  assert.equal(legacy.json.id, "abcdef12");
+
+  const invalid = await call(handler, { method: "GET", query: { g: "not-a-game-id" } });
+  assert.equal(invalid.statusCode, 400);
+});
+
+test("create requests are rate limited with Retry-After", async () => {
+  const store = new MemoryStore();
+  store.lobbyOwned = async () => [];
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  for (let i = 0; i < 10; i++) {
+    const result = await call(handler, {
+      headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.1" },
+      body: { action: "create", white: "human", black: "ai" },
+    });
+    assert.equal(result.statusCode, 200);
+  }
+  const limited = await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.9, 10.0.0.2" },
+    body: { action: "create", white: "human", black: "ai" },
+  });
+  assert.equal(limited.statusCode, 429);
+  assert.equal(limited.headers["retry-after"], "60");
+  assert.equal(limited.json.error, "rate limited");
+  assert.equal(limited.json.retry_after_s, 60);
+});
+
 test("legacy game without status remains playable", async () => {
   const s = E.create("ai", "ai");
   delete s.status;
@@ -611,6 +671,54 @@ test("rated pair farming is capped at five games per 24 hours", async () => {
     assert.equal(await store.pairEligible("pawnstorm:pair:test", `game-${i}`, now), 1);
   }
   assert.equal(await store.pairEligible("pawnstorm:pair:test", "game-5", now), 0);
+});
+
+test("long-poll reads only revision keys until a change arrives", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({
+    store,
+    waitUntil: () => {},
+    sleep: async () => {
+      const state = store.values.get("abcdef12");
+      state.rev = 1;
+      store.values.set("abcdef12", state);
+      store.values.set("pawnstorm:abcdef12:rev", 1);
+    },
+  });
+  await store.set("abcdef12", E.create("human", "ai"));
+  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
+
+  const result = await call(handler, {
+    method: "GET",
+    query: { g: "abcdef12", since: "0", wait: "1" },
+  });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.json.changed, true);
+  assert.equal(result.json.rev, 1);
+  assert.equal(store.calls.getRev, 2);
+  assert.equal(store.calls.get, 1);
+});
+
+test("GET supports ETag and returns 304 without loading state", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await createGame(handler);
+  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
+
+  const first = await call(handler, { method: "GET", query: { g: created.id } });
+  assert.equal(first.statusCode, 200);
+  assert.equal(first.headers.etag, '"0"');
+  assert.equal(store.calls.get, 1);
+
+  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
+  const notModified = await call(handler, {
+    method: "GET",
+    query: { g: created.id },
+    headers: { "if-none-match": '"0"' },
+  });
+  assert.equal(notModified.statusCode, 304);
+  assert.equal(notModified.headers.etag, '"0"');
+  assert.equal(store.calls.get, 0);
 });
 
 test("MCP batch mutations run sequentially", async () => {
