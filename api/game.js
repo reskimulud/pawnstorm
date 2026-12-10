@@ -10,6 +10,7 @@ const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_
 const ACTIONS = ["state", "create", "join", "ready", "unready", "leave", "start", "move", "resign", "new"];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
+const POLL_INTERVAL = 1000;
 
 const cors = (res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -41,6 +42,7 @@ function position(id, v) {
     v.you_are ? `You: ${v.you_are}${v.my_turn ? " — YOUR TURN" : " — waiting"}` : "",
     `Rev: ${v.rev}`,
     `Ply: ${v.ply}`,
+    v.clock ? `Clock: white=${Math.max(0, Math.ceil(v.clock.w_ms / 1000))}s black=${Math.max(0, Math.ceil(v.clock.b_ms / 1000))}s` : "",
     `Moves: ${v.history_pairs.join(" ") || "-"}`,
     `FEN: ${v.fen}`,
     "",
@@ -69,6 +71,8 @@ function instructions(id, v, url) {
     `4. Move:          POST ${url}  {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3"}`,
     "   SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q). Illegal move answers ok:false plus legal_moves.",
     `5. Resign:        POST ${url}  {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
+    "   If a clock is present, the server checks it on every request and long-poll deadline.",
+    "   A timeout ends the game; the response carries timeout:true.",
     "",
     'Every response carries "next": the exact next call and why.',
     '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
@@ -137,6 +141,7 @@ function createGameHandler(options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const lookup = options.lookup;
   const sleepImpl = options.sleep || sleep;
+  const now = options.now || Date.now;
 
   return async (req, res) => {
     cors(res);
@@ -158,20 +163,33 @@ function createGameHandler(options = {}) {
         const since = req.query.since === undefined ? null : Number(req.query.since);
         const wait = Math.min(Number(req.query.wait) || 0, MAX_WAIT);
         if (since !== null && (!Number.isInteger(since) || since < 0)) return json(res, 400, { ok: false, error: "since must be a non-negative integer revision." });
-        const until = Date.now() + wait * 1000;
-        while (since !== null && wait > 0 && (s.rev || 0) <= since && Date.now() < until) {
-          await sleepImpl(700);
-          s = await storeImpl.get(id);
+        const clockResult = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+        s = clockResult.state;
+        let timeout = !!clockResult.out.timeout;
+        let currentRev = s.rev || 0;
+        const until = now() + wait * 1000;
+        while (!timeout && since !== null && wait > 0 && currentRev <= since && now() < until) {
+          const pollNow = now();
+          const clock = E.clockView(s, pollNow);
+          const turn = s.status === "playing" ? E.view(s, { now: pollNow }).turn : null;
+          const remaining = clock && turn ? clock[`${turn}_ms`] : null;
+          const deadlineWait = remaining === null ? POLL_INTERVAL : remaining;
+          const sleepFor = Math.min(POLL_INTERVAL, deadlineWait, Math.max(0, until - now()));
+          await sleepImpl(sleepFor);
+          const nextClock = await mutate(storeImpl, id, (current) => E.resolveClock(current, now()));
+          s = nextClock.state;
+          timeout = !!nextClock.out.timeout;
+          currentRev = s.rev || 0;
         }
 
         const agent = req.query.agent;
-        const v = E.view(s, { agent, url });
+        const v = E.view(s, { agent, url, now: now() });
         const format = req.query.format;
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
         }
-        return json(res, 200, { ok: true, id, changed: since === null ? true : (s.rev || 0) > since, ...v });
+        return json(res, 200, { ok: true, id, changed: since === null ? true : currentRev > since, timeout, ...v });
       }
 
       if (req.method !== "POST") {
@@ -203,7 +221,7 @@ function createGameHandler(options = {}) {
         if (openCount >= 3) throw new RateLimitError(60);
         const s = E.create(body.white, body.black, {
           ...body,
-          now: Date.now(),
+          now: now(),
           owner_key: key,
         });
         const gid = crypto.randomBytes(5).toString("hex");
@@ -221,19 +239,21 @@ function createGameHandler(options = {}) {
       if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
       if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
       if (action === "state") {
-        const s = await storeImpl.get(id);
-        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-        return json(res, 200, { ok: true, id, ...E.view(s, { agent: body.agent, url }) });
+        const result = await mutate(storeImpl, id, (s) => E.resolveClock(s, now()));
+        if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+        return json(res, 200, { ok: true, id, timeout: !!result.out.timeout, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
       }
       const result = await mutate(storeImpl, id, (s) => {
+        const clockOut = E.resolveClock(s, now());
+        if (clockOut.timeout) return clockOut;
         if (action === "join") return E.join(s, { ...body, lookup });
-        if (action === "ready") return E.ready(s, body);
+        if (action === "ready") return E.ready(s, { ...body, now: now() });
         if (action === "unready") return E.unready(s, body);
         if (action === "leave") return E.leave(s, body);
-        if (action === "start") return E.start(s, body);
-        if (action === "move") return E.makeMove(s, body);
-        if (action === "resign") return E.resign(s, body);
-        if (action === "new") return E.newGame(s, body);
+        if (action === "start") return E.start(s, { ...body, now: now() });
+        if (action === "move") return E.makeMove(s, { ...body, now: now() });
+        if (action === "resign") return E.resign(s, { ...body, now: now() });
+        if (action === "new") return E.newGame(s, { ...body, now: now() });
         return { ok: true };
       });
       if (!result.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
@@ -245,7 +265,7 @@ function createGameHandler(options = {}) {
         if (waitUntilImpl) waitUntilImpl(pending);
         else pending.catch(() => {});
       }
-      return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url }) });
+      return json(res, 200, { ...result.out, id, ...E.view(result.state, { agent: body.agent, url, now: now() }) });
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });
       if (e instanceof RateLimitError) {

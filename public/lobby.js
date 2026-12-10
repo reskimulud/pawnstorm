@@ -7,6 +7,15 @@ function save(id, data) {
 }
 
 async function createLobby() {
+  const controls = {
+    none: null,
+    "3+2": { base_ms: 180000, inc_ms: 2000 },
+    "5+0": { base_ms: 300000, inc_ms: 0 },
+    "10+0": { base_ms: 600000, inc_ms: 0 },
+    "10+5": { base_ms: 600000, inc_ms: 5000 },
+    step30: { base_ms: 30000, inc_ms: 0, move_limit_ms: 30000 },
+  };
+  const selectedControl = $("time-control").value;
   const body = {
     action: "create",
     white: $("white").value,
@@ -16,6 +25,7 @@ async function createLobby() {
     rated: $("rated").checked,
     auto_start: $("auto-start").checked,
   };
+  if (selectedControl !== "default") body.time_control = controls[selectedControl];
   const r = await fetch("/api/game", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const out = await r.json();
   if (!out.ok) return $("lobby-status").textContent = out.error || "Could not create lobby.";

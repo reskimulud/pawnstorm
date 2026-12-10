@@ -23,6 +23,7 @@ aside{display:flex;flex-direction:column;gap:12px}
 .card{background:var(--panel);border-radius:6px;padding:12px}
 .card h2{font-size:1rem;margin:0 0 8px}
 #status{font-size:1.1rem}
+#clock{display:flex;justify-content:space-between;font:600 1.1rem/1.4 ui-monospace,SFMono-Regular,Consolas,monospace}
 label{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px}
 select,input,button{font:inherit;background:var(--bg);color:var(--ink);border:1px solid var(--mute);border-radius:4px;padding:4px 8px}
 button{cursor:pointer}button:hover{border-color:var(--sel)}

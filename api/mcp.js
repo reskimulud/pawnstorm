@@ -123,7 +123,11 @@ function tools(ctx) {
           inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
           async run({ game, seat_token }) {
             ensureGameId(game);
-            const result = await mutate(ctx.store, game, (s) => E.ready(s, { seat_token }));
+            const result = await mutate(ctx.store, game, (s) => {
+              const clockOut = E.resolveClock(s, Date.now());
+              if (clockOut.timeout) return clockOut;
+              return E.ready(s, { seat_token, now: Date.now() });
+            });
             if (!result.found) throw new Error(`No game '${game}'.`);
             if (result.out.ok && result.state.status === "playing") await ctx.store.lobbyRemove(game, result.state.owner_key);
             return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
@@ -134,7 +138,11 @@ function tools(ctx) {
           inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
           async run({ game, seat_token }) {
             ensureGameId(game);
-            const result = await mutate(ctx.store, game, (s) => E.leave(s, { seat_token }));
+            const result = await mutate(ctx.store, game, (s) => {
+              const clockOut = E.resolveClock(s, Date.now());
+              if (clockOut.timeout) return clockOut;
+              return E.leave(s, { seat_token });
+            });
             if (!result.found) throw new Error(`No game '${game}'.`);
             return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
           },
@@ -144,7 +152,11 @@ function tools(ctx) {
           inputSchema: { type: "object", properties: { game, owner_token: ownerToken }, required: ["game", "owner_token"] },
           async run({ game, owner_token }) {
             ensureGameId(game);
-            const result = await mutate(ctx.store, game, (s) => E.start(s, { owner_token }));
+            const result = await mutate(ctx.store, game, (s) => {
+              const clockOut = E.resolveClock(s, Date.now());
+              if (clockOut.timeout) return clockOut;
+              return E.start(s, { owner_token, now: Date.now() });
+            });
             if (!result.found) throw new Error(`No game '${game}'.`);
             if (result.out.ok) await ctx.store.lobbyRemove(game, result.state.owner_key);
             return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
@@ -154,7 +166,11 @@ function tools(ctx) {
       },
       async run({ game, agent, color, webhook }) {
         ensureGameId(game);
-        const result = await mutate(ctx.store, game, (s) => E.join(s, { agent, color, webhook, lookup: ctx.lookup }));
+        const result = await mutate(ctx.store, game, (s) => {
+          const clockOut = E.resolveClock(s, Date.now());
+          if (clockOut.timeout) return clockOut;
+          return E.join(s, { agent, color, webhook, lookup: ctx.lookup });
+        });
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
@@ -169,7 +185,7 @@ function tools(ctx) {
       },
       async run({ game, agent, seat_token, move }) {
         ensureGameId(game);
-        const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move }));
+        const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
@@ -184,7 +200,7 @@ function tools(ctx) {
       },
       async run({ game, agent, seat_token }) {
         ensureGameId(game);
-        const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token }));
+        const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         return { ...result.out, id: game };
       },
@@ -198,7 +214,7 @@ function tools(ctx) {
       },
       async run({ game, seat_token, white, black, keep_agents }) {
         ensureGameId(game);
-        const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents }));
+        const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };

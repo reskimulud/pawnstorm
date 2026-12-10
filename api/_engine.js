@@ -6,9 +6,10 @@ const Chess = mod.Chess || mod;
 
 const NAME = { w: "White", b: "Black" };
 const statusOf = (s) => s.status || "playing";
+const CLOCK_GRACE_MS = 500;
 const uci = (m) => m.from + m.to + (m.promotion || "");
 const build = (s) => { const g = new Chess(); for (const m of s.moves) g.move(m); return g; };
-const over = (s, g) => !!s.resigned || g.game_over();
+const over = (s, g) => !!s.resigned || statusOf(s) === "finished" || g.game_over();
 const agentOf = (s, color) => s.seats[color].agent || s.seats[color].type;
 const brief = (seat) => ({ type: seat.type, agent: seat.agent, ready: !!seat.ready, webhook: !!seat.webhook });
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest();
@@ -39,6 +40,8 @@ const issuedTokens = (s) => {
 
 function result(s, g) {
   const won = () => NAME[g.turn() === "w" ? "b" : "w"];
+  if (s.result) return s.result;
+  if (s.timed_out) return `${NAME[s.timed_out]} lost on time. ${NAME[s.timed_out === "w" ? "b" : "w"]} wins.`;
   if (s.resigned) return `${NAME[s.resigned]} resigned. ${NAME[s.resigned === "w" ? "b" : "w"]} wins.`;
   if (g.in_checkmate()) return `Checkmate. ${won()} wins.`;
   if (g.in_stalemate()) return "Draw by stalemate.";
@@ -46,6 +49,70 @@ function result(s, g) {
   if (g.insufficient_material()) return "Draw by insufficient material.";
   if (g.in_draw()) return "Draw.";
   return null;
+}
+
+function normalizeTimeControl(timeControl) {
+  if (!timeControl) return null;
+  const base_ms = Number(timeControl.base_ms);
+  const inc_ms = Number(timeControl.inc_ms || 0);
+  const move_limit_ms = timeControl.move_limit_ms === undefined ? null : Number(timeControl.move_limit_ms);
+  if (!Number.isFinite(base_ms) || base_ms < 0 || !Number.isFinite(inc_ms) || inc_ms < 0 ||
+    (move_limit_ms !== null && (!Number.isFinite(move_limit_ms) || move_limit_ms <= 0))) return null;
+  return { base_ms, inc_ms, ...(move_limit_ms === null ? {} : { move_limit_ms }) };
+}
+
+function startClock(s, now) {
+  const control = normalizeTimeControl(s.time_control);
+  if (!control) return;
+  const initial = control.move_limit_ms || control.base_ms;
+  s.clock = { w_ms: initial, b_ms: initial, turn_started_at: now, running: true };
+}
+
+function clockRemaining(s, color, now) {
+  if (!s.clock || !s.clock.running) return null;
+  const control = normalizeTimeControl(s.time_control);
+  if (!control) return null;
+  const elapsed = Math.max(0, now - s.clock.turn_started_at - CLOCK_GRACE_MS);
+  const available = control.move_limit_ms || s.clock[`${color}_ms`];
+  return Math.max(0, available - elapsed);
+}
+
+function onlyKing(g, color) {
+  return g.board().flat().filter((piece) => piece && piece.color === color).every((piece) => piece.type === "k");
+}
+
+function resolveClock(s, now) {
+  if (statusOf(s) !== "playing" || !s.clock?.running) return { ok: true, timeout: false };
+  const g = build(s);
+  if (over(s, g)) return { ok: true, timeout: false };
+  const turn = g.turn();
+  if (clockRemaining(s, turn, now) > 0) return { ok: true, timeout: false };
+  const opponent = turn === "w" ? "b" : "w";
+  s.clock.running = false;
+  s.status = "finished";
+  s.timed_out = turn;
+  s.rev = (s.rev || 0) + 1;
+  if (onlyKing(g, opponent)) {
+    s.result = "Draw: opponent has only a king.";
+    s.timed_out = null;
+  }
+  return { ok: true, timeout: true, result: result(s, g) };
+}
+
+function clockView(s, now) {
+  if (!s.clock) return null;
+  const turn = build(s).turn();
+  const control = normalizeTimeControl(s.time_control);
+  const remaining = (color) => color === turn && s.clock.running
+    ? clockRemaining(s, color, now)
+    : s.clock[`${color}_ms`];
+  return {
+    w_ms: remaining("w"),
+    b_ms: remaining("b"),
+    running: !!s.clock.running,
+    server_now: now,
+    ...(control?.move_limit_ms ? { move_limit_ms: control.move_limit_ms } : {}),
+  };
 }
 
 function pairs(history) {
@@ -83,7 +150,7 @@ function next(v, s, agent, url) {
   return { call: q, why: `Your turn. POST {"action":"move","agent":"${agent}","seat_token":"<saved token>","move":"<SAN or UCI>"} to this URL.` };
 }
 
-function view(s, { agent, url } = {}) {
+function view(s, { agent, url, now = Date.now() } = {}) {
   const g = build(s), done = over(s, g);
   const last = g.history({ verbose: true }).slice(-1)[0];
   const history = g.history();
@@ -95,6 +162,7 @@ function view(s, { agent, url } = {}) {
     visibility: s.visibility || "public",
     rated: !!s.rated,
     time_control: s.time_control || null,
+    clock: clockView(s, now),
     created_at: s.created_at || null,
     fen: g.fen(), pgn: g.pgn(), turn, turn_name: NAME[turn],
     in_check: g.in_check(), game_over: done, result: result(s, g),
@@ -117,12 +185,16 @@ const create = (white = "human", black = "ai", options = {}) => {
     ? (Math.random() < 0.5 ? "w" : "b")
     : (colorPref === "white" ? "w" : "b");
   const ownerToken = crypto.randomBytes(32).toString("hex");
+  const defaultControl = white === "ai" && black === "ai" && visibility === "public"
+    ? { base_ms: 600000, inc_ms: 5000 }
+    : null;
+  const timeControl = options.time_control === undefined ? defaultControl : normalizeTimeControl(options.time_control);
   const s = {
     rev: 0,
     status: "lobby",
     visibility,
     rated: options.rated === undefined ? (white === "ai" && black === "ai" && visibility === "public") : !!options.rated,
-    time_control: options.time_control || null,
+    time_control: timeControl,
     auto_start: options.auto_start !== false,
     created_at: options.now || Date.now(),
     owner_key: options.owner_key || null,
@@ -142,6 +214,7 @@ const create = (white = "human", black = "ai", options = {}) => {
   }
   Object.defineProperty(s, "__owner_token", { value: ownerToken, enumerable: false, configurable: true });
   Object.defineProperty(s, "__issued_tokens", { value: tokens, enumerable: false, configurable: true });
+  if (timeControl) startClock(s, options.now || Date.now());
   return s;
 };
 
@@ -229,7 +302,7 @@ async function join(s, { agent, color, webhook, lookup, human } = {}) {
   };
 }
 
-function ready(s, { seat_token } = {}) {
+function ready(s, { seat_token, now = Date.now() } = {}) {
   if (statusOf(s) !== "lobby") return { ok: false, error: "Game is not in the lobby." };
   const color = ["w", "b"].find((c) => validSeatToken(s.seats[c], seat_token));
   if (!color) return { ok: false, error: "Invalid or missing seat_token." };
@@ -239,7 +312,8 @@ function ready(s, { seat_token } = {}) {
   const started = s.auto_start && ["w", "b"].every((c) => (s.seats[c].agent || s.seats[c].claimed) && s.seats[c].ready);
   if (started) {
     s.status = "playing";
-    s.started_at = Date.now();
+    s.started_at = now;
+    startClock(s, now);
   }
   return { ok: true, started };
 }
@@ -269,20 +343,23 @@ function leave(s, { seat_token } = {}) {
   return { ok: true, left: color };
 }
 
-function start(s, { owner_token } = {}) {
+function start(s, { owner_token, now = Date.now() } = {}) {
   if (statusOf(s) !== "lobby") return { ok: false, error: "Game is not in the lobby." };
   if (!validOwnerToken(s, owner_token)) return { ok: false, error: "Invalid or missing owner_token." };
   if (!["w", "b"].every((c) => (s.seats[c].agent || s.seats[c].claimed) && s.seats[c].ready)) {
     return { ok: false, error: "Every seat must be filled and ready." };
   }
   s.status = "playing";
-  s.started_at = Date.now();
+  s.started_at = now;
+  startClock(s, now);
   s.rev = (s.rev || 0) + 1;
   return { ok: true };
 }
 
 /* Accepts SAN ("Nf3", "e8=Q") or UCI ("e2e4", "e7e8q"). */
-function makeMove(s, { agent, seat_token, move } = {}) {
+function makeMove(s, { agent, seat_token, move, now = Date.now() } = {}) {
+  const clockOut = resolveClock(s, now);
+  if (clockOut.timeout) return { ...clockOut, ok: false };
   if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
   const g = build(s);
   if (over(s, g)) return { ok: false, error: "Game is over.", result: result(s, g) };
@@ -297,12 +374,24 @@ function makeMove(s, { agent, seat_token, move } = {}) {
     : g.move(String(move).trim(), { sloppy: true });
   if (!m) return { ok: false, error: `Illegal move '${move}'.`, legal_moves: view(s).legal_moves.map((x) => x.san) };
   s.moves.push(m.san);
-  if (over(s, g)) s.status = "finished";
+  if (s.clock?.running) {
+    const control = normalizeTimeControl(s.time_control);
+    const elapsed = Math.max(0, now - s.clock.turn_started_at - CLOCK_GRACE_MS);
+    const available = control.move_limit_ms || s.clock[`${t}_ms`];
+    s.clock[`${t}_ms`] = control.move_limit_ms || Math.max(0, available - elapsed) + control.inc_ms;
+    s.clock.turn_started_at = now;
+  }
+  if (over(s, g)) {
+    s.status = "finished";
+    if (s.clock) s.clock.running = false;
+  }
   s.rev = (s.rev || 0) + 1;
   return { ok: true, played: m.san };
 }
 
-function resign(s, { agent, seat_token } = {}) {
+function resign(s, { agent, seat_token, now = Date.now() } = {}) {
+  const clockOut = resolveClock(s, now);
+  if (clockOut.timeout) return clockOut;
   if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
   const g = build(s);
   if (over(s, g)) return { ok: false, error: "Game is over." };
@@ -317,7 +406,7 @@ function resign(s, { agent, seat_token } = {}) {
   return { ok: true, result: result(s, g) };
 }
 
-function newGame(s, { white, black, keep_agents, seat_token } = {}) {
+function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } = {}) {
   if (statusOf(s) === "lobby") return { ok: false, error: "Start the lobby before creating a rematch." };
   if (!["w", "b"].some((c) => validSeatToken(s.seats[c], seat_token))) return { ok: false, error: "Invalid or missing seat_token for a seat in this game." };
   const fresh = keep_agents ? null : create(white, black);
@@ -327,11 +416,14 @@ function newGame(s, { white, black, keep_agents, seat_token } = {}) {
   s.resigned = null;
   s.seats = seats;
   s.status = "playing";
+  s.timed_out = null;
+  s.result = null;
+  startClock(s, now);
   s.rev = (s.rev || 0) + 1;
   return { ok: true, seat_tokens: tokens };
 }
 
 module.exports = {
   create, view, join, ready, unready, leave, start, makeMove, resign, newGame,
-  safeWebhook, validAgent, issuedTokens, ownerToken, statusOf, NAME,
+  safeWebhook, validAgent, issuedTokens, ownerToken, statusOf, resolveClock, clockView, NAME,
 };

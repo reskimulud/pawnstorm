@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 
 let GID = new URLSearchParams(location.search).get("g");
 let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0, promo = null;
+let clockAnchor = 0;
 
 const tokenKey = (id) => `pawnstorm:seat:${id}`;
 function storedTokens() {
@@ -36,7 +37,12 @@ function flash(text) {
 
 const show = (out) => {
   if (out && out.error) flash(out.error);
-  if (out && out.fen) { S = out; selected = null; render(); }
+  if (out && out.fen) {
+    S = out;
+    clockAnchor = Date.now();
+    selected = null;
+    render();
+  }
   return out;
 };
 
@@ -100,6 +106,20 @@ function status() {
   return `${NAME[S.turn]} to move, ${who}${S.in_check ? ", in check" : ""}.`;
 }
 
+function formatClock(ms) {
+  const safe = Math.max(0, Math.ceil(ms / 1000));
+  const minutes = Math.floor(safe / 60);
+  const seconds = safe % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
+}
+
+function renderClock() {
+  $("clock-card").hidden = !S?.clock;
+  if (!S?.clock) return;
+  const elapsed = S.clock.running ? Date.now() - clockAnchor : 0;
+  $("clock").textContent = `White ${formatClock(S.clock.w_ms - (S.turn === "w" ? elapsed : 0))} · Black ${formatClock(S.clock.b_ms - (S.turn === "b" ? elapsed : 0))}`;
+}
+
 function render() {
   const board = $("board");
   board.innerHTML = "";
@@ -128,6 +148,7 @@ function render() {
   }));
 
   $("status").textContent = flashText || status();
+  renderClock();
   $("lobby-panel").hidden = !S || S.status !== "lobby";
   if (S && S.status === "lobby") {
     $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");
@@ -253,6 +274,7 @@ document.querySelectorAll("#promo button").forEach((b) => {
   else show(await post({ action: "create", white: "human", black: "ai" }));
   render();
   $("mcp").textContent = registerWebMCP() ? "WebMCP tools are live." : "Tools are on the HTTP API; WebMCP is not detected here.";
+  setInterval(renderClock, 250);
   for (;;) {
     if (document.hidden || busy || !GID) await new Promise((r) => setTimeout(r, 300));
     else await pull();

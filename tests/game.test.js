@@ -331,6 +331,69 @@ test("legacy game without status remains playable", async () => {
   assert.equal(E.makeMove(s, { agent: "black-ai", seat_token: black.seat_token, move: "e7e5" }).ok, true);
 });
 
+test("clock timeout ends a game lazily with the grace period", () => {
+  const s = E.create("ai", "ai", {
+    time_control: { base_ms: 1000, inc_ms: 0 },
+    now: 1000,
+  });
+  s.status = "playing";
+  assert.equal(E.resolveClock(s, 2499).timeout, false);
+  const result = E.resolveClock(s, 2500);
+  assert.equal(result.timeout, true);
+  assert.equal(s.status, "finished");
+  assert.equal(s.timed_out, "w");
+  assert.equal(s.clock.running, false);
+  assert.equal(result.result, "White lost on time. Black wins.");
+});
+
+test("clock increment applies after a move and no clock stays unchanged", async () => {
+  const timed = E.create("ai", "ai", {
+    time_control: { base_ms: 1000, inc_ms: 100 },
+    now: 1000,
+  });
+  timed.status = "playing";
+  const white = await E.join(timed, { agent: "white-ai", color: "white" });
+  const move = E.makeMove(timed, { agent: "white-ai", seat_token: white.seat_token, move: "e2e4", now: 1200 });
+  assert.equal(move.ok, true);
+  assert.equal(timed.clock.w_ms, 1100);
+  assert.equal(timed.clock.b_ms, 1000);
+  assert.equal(timed.clock.turn_started_at, 1200);
+
+  const untimed = E.create("human", "ai", { time_control: null, now: 1000 });
+  untimed.status = "playing";
+  assert.equal(E.resolveClock(untimed, 1000000).timeout, false);
+  assert.equal(untimed.clock, undefined);
+});
+
+test("long-poll wakes at the current player's clock deadline", async () => {
+  const store = new MemoryStore();
+  const state = E.create("ai", "ai", {
+    time_control: { base_ms: 2000, inc_ms: 0 },
+    now: 1000,
+  });
+  state.status = "playing";
+  await store.set("abcdef12", state);
+  let fakeNow = 1000;
+  const sleeps = [];
+  const handler = createGameHandler({
+    store,
+    waitUntil: () => {},
+    now: () => fakeNow,
+    sleep: async (ms) => {
+      sleeps.push(ms);
+      fakeNow += ms;
+    },
+  });
+  const result = await call(handler, {
+    method: "GET",
+    query: { g: "abcdef12", since: "0", wait: "6" },
+  });
+  assert.equal(result.statusCode, 200);
+  assert.equal(result.json.timeout, true);
+  assert.equal(result.json.changed, true);
+  assert.deepEqual(sleeps, [1000, 1000, 500]);
+});
+
 test("MCP batch mutations run sequentially", async () => {
   const store = new MemoryStore();
   const handler = createMcpHandler({ store, waitUntil: () => {} });
