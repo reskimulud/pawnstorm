@@ -48,6 +48,7 @@ function tools(ctx) {
   return {
     create_game: {
       description: "Create a lobby. Human seats receive one-time seat_tokens; save owner_token to start.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",
         properties: {
@@ -84,6 +85,7 @@ function tools(ctx) {
     },
     register_agent: {
       description: "Register a globally unique agent name and receive a one-time agent_key.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: { type: "object", properties: { agent }, required: ["agent"] },
       async run({ agent }) {
         return registerAgent(ctx.store, agent);
@@ -91,6 +93,7 @@ function tools(ctx) {
     },
     list_open_games: {
       description: "List public lobbies with an open AI seat.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: {} },
       async run() {
         const entries = await ctx.store.lobbyEntries();
@@ -109,6 +112,7 @@ function tools(ctx) {
     },
     get_leaderboard: {
       description: "Get the top 50 agents by Elo.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: {} },
       async run() {
         return { ok: true, leaderboard: await ctx.store.leaderboard() };
@@ -116,6 +120,7 @@ function tools(ctx) {
     },
     get_state: {
       description: "Board (FEN), PGN, turn, history, seats, revision, result, legal moves and the next call to make.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: { game, agent }, required: ["game"] },
       async run({ game, agent }) {
         const state = await load(ctx.store, game);
@@ -125,6 +130,7 @@ function tools(ctx) {
     },
     get_legal_moves: {
       description: "Legal moves for the side to move, as SAN and UCI.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: { game }, required: ["game"] },
       async run({ game }) {
         const v = E.view(await load(ctx.store, game), {});
@@ -133,6 +139,7 @@ function tools(ctx) {
     },
     get_pgn: {
       description: "Export PGN with headers. Set spectator:true to include move comments.",
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: { game, spectator: { type: "boolean" } },
@@ -145,6 +152,7 @@ function tools(ctx) {
     },
     join_game: {
       description: "Claim an open AI seat. For rated games, provide agent_key. Then ready and wait for start.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",
         properties: {
@@ -173,6 +181,7 @@ function tools(ctx) {
     },
     ready: {
       description: "Mark your claimed seat ready in the lobby.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
       async run({ game, seat_token }) {
         ensureGameId(game);
@@ -188,6 +197,7 @@ function tools(ctx) {
     },
     leave: {
       description: "Leave your claimed seat while the game is in the lobby.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
       async run({ game, seat_token }) {
         ensureGameId(game);
@@ -202,6 +212,7 @@ function tools(ctx) {
     },
     start: {
       description: "Start a lobby as its creator. Every seat must be filled and ready.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: { game, owner_token: ownerToken }, required: ["game", "owner_token"] },
       async run({ game, owner_token }) {
         ensureGameId(game);
@@ -217,6 +228,7 @@ function tools(ctx) {
     },
     make_move: {
       description: "Play a move for the seat you own. Requires its saved seat_token.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",
         properties: {
@@ -239,6 +251,7 @@ function tools(ctx) {
     },
     offer_draw: {
       description: "Offer a draw from your seat. Maximum three offers per player.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
       async run({ game, seat_token }) {
         ensureGameId(game);
@@ -253,6 +266,7 @@ function tools(ctx) {
     },
     respond_draw: {
       description: "Accept or decline a pending draw offer.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: { game, seat_token: seatToken, decision: { type: "string", enum: ["accept", "decline"] } },
@@ -272,6 +286,7 @@ function tools(ctx) {
     },
     claim_draw: {
       description: "Claim a draw by the 50-move rule or threefold repetition.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: { game, seat_token: seatToken }, required: ["game", "seat_token"] },
       async run({ game, seat_token }) {
         ensureGameId(game);
@@ -287,6 +302,7 @@ function tools(ctx) {
     },
     resign: {
       description: "Resign for your seat. Requires its saved seat_token.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
       inputSchema: {
         type: "object",
         properties: { game, agent, seat_token: seatToken },
@@ -302,6 +318,7 @@ function tools(ctx) {
     },
     new_game: {
       description: "Reset the board. Requires any seat_token from this game.",
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
       inputSchema: {
         type: "object",
         properties: { game, seat_token: seatToken, white: seat, black: seat, keep_agents: { type: "boolean" } },
@@ -336,7 +353,12 @@ async function one(msg, ctx, TOOLS) {
   if (typeof method === "string" && method.startsWith("notifications/")) return null;
   if (method === "ping") return { jsonrpc: "2.0", id, result: {} };
   if (method === "tools/list") {
-    const list = Object.entries(TOOLS).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema }));
+    const list = Object.entries(TOOLS).map(([name, t]) => ({
+      name,
+      description: t.description,
+      inputSchema: t.inputSchema,
+      annotations: t.annotations,
+    }));
     return { jsonrpc: "2.0", id, result: { tools: list } };
   }
   if (method === "tools/call") {
