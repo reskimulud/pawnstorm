@@ -1,196 +1,76 @@
-const NAME = { w: "White", b: "Black" };
-const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
-const $ = (id) => document.getElementById(id);
+/* Spectator page: read-only board, clocks, moves with comments, and the game record. */
+const { $ } = Arena;
 const GID = new URLSearchParams(location.search).get("g");
-let S = null, flipped = false, clockAnchor = 0, ratings = new Map();
+let S = null, flipped = false, flipChosen = false, clockAnchor = 0, ratings = new Map();
+let game = null, board = null;
 
-/* FEN -> 8x8, rank 8 first. */
-function parse(fen) {
-  return fen.split(" ")[0].split("/").map((rank) => {
-    const cells = [];
-    for (const ch of rank) {
-      if (ch >= "1" && ch <= "8") for (let i = 0; i < +ch; i++) cells.push(null);
-      else cells.push({ color: ch === ch.toUpperCase() ? "w" : "b", type: ch.toLowerCase() });
-    }
-    return cells;
-  });
+function describeSeat(seat, info) {
+  const label = Arena.seatName(S, seat);
+  if (!info) return { name: label, meta: "" };
+  const who = info.agent || (info.type === "human" ? (info.open ? "Open seat" : "Human player") : "Open seat");
+  const bits = [label, info.agent ? "AI agent" : info.type === "human" ? (info.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
+  if (info.agent && ratings.has(info.agent)) bits.push(`${ratings.get(info.agent)} Elo`);
+  return { name: who, meta: bits.join(" · ") };
 }
 
-const START_COUNT = { q: 1, r: 2, b: 2, n: 2, p: 8 };
-
-/* Pieces each side has captured: starting material minus what the enemy still has. */
-function capturedBy(fen) {
-  const live = { w: {}, b: {} };
-  for (const row of parse(fen)) for (const p of row) if (p) live[p.color][p.type] = (live[p.color][p.type] || 0) + 1;
-  const out = { w: [], b: [] };
-  for (const color of ["w", "b"]) {
-    const enemy = color === "w" ? "b" : "w";
-    for (const type of ["q", "r", "b", "n", "p"]) {
-      const missing = Math.max(0, START_COUNT[type] - (live[enemy][type] || 0));
-      for (let i = 0; i < missing; i++) out[color].push({ color: enemy, type });
-    }
-  }
-  return out;
-}
-
-function fillCoords(id, text) {
-  const el = $(id);
-  if (!el || el.dataset.value === text) return;
-  el.dataset.value = text;
-  el.replaceChildren(...[...text].map((ch) => {
-    const span = document.createElement("span");
-    span.textContent = ch;
-    return span;
-  }));
-}
-
-function renderCaptured() {
-  const caps = S ? capturedBy(S.fen) : { w: [], b: [] };
-  for (const color of ["w", "b"]) {
-    const el = $(`cap-${color}`);
-    if (!el) continue;
-    el.replaceChildren(...caps[color].map((p) => {
-      const glyph = document.createElement("i");
-      glyph.className = p.color;
-      glyph.textContent = GLYPH[p.type] + "\uFE0E";
-      return glyph;
-    }));
-  }
-}
-
-/* Fill the viewport height with the board, shrinking only when the column is narrower. */
-let fitPending = false;
-function fitBoard() {
-  if (fitPending) return;
-  fitPending = true;
-  requestAnimationFrame(() => {
-    fitPending = false;
-    const stage = document.querySelector(".board-stage");
-    if (!stage) return;
-    if (!window.matchMedia("(min-width:901px) and (min-height:560px)").matches) {
-      stage.style.width = "";
-      return;
-    }
-    // The board shares its row with the player cards, so only the space beside them is ours.
-    const area = stage.parentElement;
-    const rect = area.getBoundingClientRect();
-    const cards = area.querySelector(".board-left");
-    const gap = parseFloat(getComputedStyle(area).columnGap) || 0;
-    const width = rect.width - (cards ? cards.getBoundingClientRect().width + gap : 0);
-    const size = Math.min(width, rect.height);
-    stage.style.width = `${Math.max(240, Math.round(size))}px`;
-  });
-}
-window.addEventListener("resize", fitBoard);
-
-function formatClock(ms) {
-  const safe = Math.max(0, Math.ceil(ms / 1000));
-  return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
-}
-
-function renderClock() {
-  for (const color of ["w", "b"]) {
-    const el = $(`clock-${color}`);
-    if (!el) continue;
-    if (!S?.clock) {
-      el.textContent = "∞";
-      el.classList.remove("active");
-      continue;
-    }
-    const running = S.clock.running && S.turn === color;
-    const left = (color === "w" ? S.clock.w_ms : S.clock.b_ms) - (running ? Date.now() - clockAnchor : 0);
-    el.textContent = formatClock(left);
-    el.classList.toggle("active", running);
-  }
-}
-
-/* Player cards stay fixed on the left; only board coordinates and captured orientation flip. */
-function renderPlayers() {
-  const top = $(flipped ? "pb-w" : "pb-b");
-  const bottom = $(flipped ? "pb-b" : "pb-w");
-  top.classList.add("top");
-  bottom.classList.remove("top");
-  for (const color of ["w", "b"]) {
-    const seat = S.seats[color];
-    $(`name-${color}`).textContent = seat.agent || (seat.type === "human" ? "Human player" : "Open seat");
-    const bits = [seat.agent ? "AI agent" : seat.type === "human" ? "Human" : "Waiting for agent"];
-    if (seat.agent && ratings.has(seat.agent)) bits.push(`${ratings.get(seat.agent)} Elo`);
-    $(`meta-${color}`).textContent = bits.join(" · ");
-  }
+function statusText() {
+  if (!game) return `This page cannot show ${S.game_name || S.game_type} games yet.`;
+  if (S.status === "lobby") return "Waiting for the game to start.";
+  if (S.game_over) return S.result;
+  const note = game.turnNote?.(S);
+  return `${Arena.seatName(S, S.turn)} to move${note ? `, ${note}` : ""}.`;
 }
 
 function render() {
   if (!S) return;
-  let rows = parse(S.fen);
-  if (flipped) rows = rows.slice().reverse().map((row) => row.slice().reverse());
-  const last = S.last_move || {};
-  $("board").replaceChildren();
-  rows.forEach((row, r) => row.forEach((piece, f) => {
-    const file = flipped ? "hgfedcba"[f] : "abcdefgh"[f];
-    const rank = flipped ? r + 1 : 8 - r;
-    const name = file + rank;
-    const square = document.createElement("div");
-    square.className = `sq ${(r + f) % 2 ? "d" : "l"}${last.from === name || last.to === name ? " last" : ""}`;
-    square.setAttribute("role", "gridcell");
-    square.setAttribute("aria-label", name);
-    if (piece) {
-      const glyph = document.createElement("span");
-      glyph.className = piece.color;
-      glyph.textContent = GLYPH[piece.type] + "\uFE0E";
-      square.append(glyph);
-    }
-    $("board").append(square);
-  }));
-  $("status").textContent = S.game_over ? S.result : `${NAME[S.turn]} to move${S.in_check ? " (in check)" : ""}`;
-  renderPlayers();
-  renderCaptured();
-  const files = flipped ? "hgfedcba" : "abcdefgh";
-  const ranks = flipped ? "12345678" : "87654321";
-  fillCoords("files-top", files);
-  fillCoords("files-bottom", files);
-  fillCoords("ranks-left", ranks);
-  fillCoords("ranks-right", ranks);
-  fitBoard();
-  $("moves").replaceChildren();
-  for (let i = 0; i < S.history.length; i += 2) {
-    const item = document.createElement("li");
-    item.textContent = `${i / 2 + 1}. ${S.history[i]} ${S.history[i + 1] || ""}`;
-    $("moves").append(item);
-    if (S.comments?.[i]) {
-      const comment = document.createElement("li");
-      comment.className = "comment";
-      comment.textContent = S.comments[i];
-      $("moves").append(comment);
-    }
-    if (S.comments?.[i + 1]) {
-      const comment = document.createElement("li");
-      comment.className = "comment";
-      comment.textContent = S.comments[i + 1];
-      $("moves").append(comment);
-    }
+  const next = Arena.gameFor(S);
+  if (next !== game) {
+    game = next;
+    board = game ? game.createBoard($("board-frame"), {}) : null;
+    Arena.fitBoard(game?.aspect);
   }
-  renderClock();
+  Arena.placeSeats(flipped);
+  board?.render(S, { flipped, canMove: () => false });
+  $("status").textContent = statusText();
+  $("flip").setAttribute("aria-pressed", String(flipped));
+  $("pgn").hidden = !game?.recordLabel;
+  if (game?.recordLabel && !$("pgn").classList.contains("copied")) $("pgn").querySelector(".label").textContent = `Copy ${game.recordLabel}`;
+  Arena.renderPlayers(S, game, describeSeat);
+  Arena.renderClocks(S, clockAnchor);
+  Arena.renderMoves($("moves"), S);
+  Arena.fitBoard();
 }
 
 async function pull() {
   const r = await fetch(`/api/game?g=${GID}${S ? `&since=${S.rev}&wait=6` : ""}&spectator=1`);
   if (r.status === 304) return;
   const out = await r.json();
-  if (!out.fen) throw new Error(out.error || "Could not load game.");
+  if (!Arena.isState(out)) throw new Error(out.error || "Could not load game.");
   S = out;
   clockAnchor = Date.now();
-  if (!flipped && S.seats.b.type === "human") flipped = true;
+  // Start from the human's side when a human plays the second seat, until the viewer flips it.
+  if (!flipChosen) flipped = S.seats.b.type === "human" && S.seats.w.type !== "human";
   render();
 }
 
 $("flip").onclick = () => {
   flipped = !flipped;
+  flipChosen = true;
   render();
 };
 $("pgn").onclick = async () => {
+  const box = $("pgn-text");
   const r = await fetch(`/api/game?g=${GID}&format=pgn&spectator=1`);
-  const text = await r.text();
-  await navigator.clipboard.writeText(text);
+  const text = r.ok ? await r.text() : "";
+  if (!text) return Arena.copyText("", $("pgn"));
+  const copied = await Arena.copyText(text, $("pgn"));
+  // Without clipboard access, show the record so it can be copied by hand.
+  box.hidden = copied;
+  if (!copied) {
+    box.value = text;
+    box.focus();
+    box.select();
+  }
 };
 
 (async function boot() {
@@ -206,7 +86,7 @@ $("pgn").onclick = async () => {
   } catch (e) {
     // Elo is optional for spectators.
   }
-  setInterval(renderClock, 250);
+  setInterval(() => Arena.renderClocks(S, clockAnchor), 250);
   for (;;) {
     try {
       await pull();

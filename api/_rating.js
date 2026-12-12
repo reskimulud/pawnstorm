@@ -31,7 +31,8 @@ function newRating(old, opponent, score, games) {
 async function applyRating(store, id, state, now = Date.now()) {
   const a = state.seats.w.agent;
   const b = state.seats.b.agent;
-  const eligible = !!state.rated && !state.rated_applied &&
+  // The leaderboard is shared, so only games that opt in (chess) count toward it.
+  const eligible = !!state.rated && !!E.gameOf(state).rated && !state.rated_applied &&
     state.status === "finished" && state.moves.length >= 8 &&
     state.seats.w.type === "ai" && state.seats.b.type === "ai" &&
     a && b && a !== b;

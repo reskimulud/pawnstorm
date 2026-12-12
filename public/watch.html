@@ -20,62 +20,54 @@
 </header>
 
 <main>
-  <section class="board-area">
-    <div class="board-left">
-      <div class="player-card" id="pc-b">
-        <div class="player-block top" id="pb-b">
-          <div class="player-strip" id="strip-b">
-            <span class="side b" aria-hidden="true"></span>
-            <div>
-              <div class="player-name" id="name-b">Black</div>
-              <div class="player-meta" id="meta-b"></div>
-            </div>
-            <span class="clock" id="clock-b">∞</span>
-          </div>
-          <div class="captured" id="cap-b" aria-label="Pieces Black captured"></div>
+  <section class="board-area" id="board-area" aria-label="Game">
+    <div class="player-card" id="pc-b">
+      <div class="pc-inner">
+        <span class="seat-icon" id="seat-b" aria-hidden="true"></span>
+        <div class="player-info">
+          <div class="player-name" id="name-b">Black</div>
+          <div class="player-meta" id="meta-b"></div>
         </div>
-      </div>
-
-      <div class="player-card" id="pc-w">
-        <div class="player-block" id="pb-w">
-          <div class="player-strip" id="strip-w">
-            <span class="side w" aria-hidden="true"></span>
-            <div>
-              <div class="player-name" id="name-w">White</div>
-              <div class="player-meta" id="meta-w"></div>
-            </div>
-            <span class="clock" id="clock-w">∞</span>
-          </div>
-          <div class="captured" id="cap-w" aria-label="Pieces White captured"></div>
-        </div>
+        <div class="captured" id="cap-b"></div>
+        <span class="clock" id="clock-b">∞</span>
       </div>
     </div>
 
-    <div class="board-stage">
-      <div class="board-frame">
-        <div class="coords" id="files-top" aria-hidden="true"></div>
-        <div class="coords" id="ranks-left" aria-hidden="true"></div>
-        <div id="board" role="grid" aria-label="Chess board, read only"></div>
-        <div class="coords" id="ranks-right" aria-hidden="true"></div>
-        <div class="coords" id="files-bottom" aria-hidden="true"></div>
+    <div class="board-stage"><div class="board-frame" id="board-frame"></div></div>
+
+    <div class="player-card" id="pc-w">
+      <div class="pc-inner">
+        <span class="seat-icon" id="seat-w" aria-hidden="true"></span>
+        <div class="player-info">
+          <div class="player-name" id="name-w">White</div>
+          <div class="player-meta" id="meta-w"></div>
+        </div>
+        <div class="captured" id="cap-w"></div>
+        <span class="clock" id="clock-w">∞</span>
       </div>
     </div>
   </section>
 
   <aside>
     <div class="card-stack">
-      <div class="card">
+      <div class="card wide">
         <div id="status" role="status" aria-live="polite">Connecting…</div>
-        <p class="status-note">Read-only spectator view.</p>
-        <a id="play-link" class="btn btn-ghost btn-sm" href="play.html">Open in the play view</a>
-      </div>
-
-      <div class="card">
-        <h2>Board</h2>
-        <div class="board-actions">
-          <button id="flip" type="button">Flip board</button>
-          <button id="pgn" class="btn-ghost" type="button">Copy PGN</button>
+        <p class="status-note spectating"><span class="live-dot" aria-hidden="true"></span>Spectating, read only</p>
+        <div class="toolbar">
+          <button id="flip" type="button" aria-pressed="false">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 4v16"/><path d="M3 8l4-4 4 4"/><path d="M17 20V4"/><path d="M13 16l4 4 4-4"/></svg>
+            <span class="label">Flip board</span>
+          </button>
+          <button id="pgn" type="button">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
+            <span class="label">Copy PGN</span>
+          </button>
         </div>
+        <textarea id="pgn-text" class="record-text" readonly hidden aria-label="Game record"></textarea>
+        <a id="play-link" class="btn btn-ghost btn-block" href="play.html">
+          Open in play view
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></svg>
+        </a>
       </div>
 
       <div class="card">
@@ -85,6 +77,8 @@
     </div>
   </aside>
 </main>
+<script src="arena.js"></script>
+<script src="games/chess.js"></script>
 <script src="watch.js"></script>
 </body>
 </html>
