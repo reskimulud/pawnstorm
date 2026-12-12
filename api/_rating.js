@@ -1,12 +1,14 @@
 const crypto = require("crypto");
 const E = require("./_engine");
 const { mutate } = require("./_mutation");
+const { pairPrefix } = require("./_rating_keys");
 
 const hashAgentKey = (key) => crypto.createHash("sha256").update(key).digest().toString("base64");
-const pairKey = (a, b) => {
+/* The five-rated-games-a-day limit counts each pair of agents separately per game. */
+const pairKey = (a, b, game) => {
   const names = [a, b].sort();
   const digest = crypto.createHash("sha256").update(`${names[0]}:${names[1]}`).digest("hex").slice(0, 20);
-  return `pawnstorm:pair:${digest}`;
+  return `${pairPrefix(game)}${digest}`;
 };
 
 async function registerAgent(store, agent) {
@@ -31,9 +33,10 @@ function newRating(old, opponent, score, games) {
 async function applyRating(store, id, state, now = Date.now()) {
   const a = state.seats.w.agent;
   const b = state.seats.b.agent;
-  // The leaderboard is shared, so only games that opt in (chess) count toward it.
-  const eligible = !!state.rated && !!E.gameOf(state).rated && !state.rated_applied &&
-    state.status === "finished" && state.moves.length >= 8 &&
+  // Each game that opts in has its own leaderboard. A game must last long enough to count.
+  const game = E.gameOf(state);
+  const eligible = !!state.rated && !!game.rated && !state.rated_applied &&
+    state.status === "finished" && state.moves.length >= (game.minRatedMoves ?? 8) &&
     state.seats.w.type === "ai" && state.seats.b.type === "ai" &&
     a && b && a !== b;
   if (!eligible) return { applied: false };
@@ -48,13 +51,13 @@ async function applyRating(store, id, state, now = Date.now()) {
 
   const [hashA, hashB] = await Promise.all([store.agentKeyHash(a), store.agentKeyHash(b)]);
   if (!hashA || !hashB) return { applied: false };
-  if (!await store.pairEligible(pairKey(a, b), id, now)) return { applied: false };
+  if (!await store.pairEligible(pairKey(a, b, game.id), id, now)) return { applied: false };
 
   const [ratingA, ratingB, statsA, statsB] = await Promise.all([
-    store.ratingFor(a),
-    store.ratingFor(b),
-    store.ratingStats(a),
-    store.ratingStats(b),
+    store.ratingFor(a, game.id),
+    store.ratingFor(b, game.id),
+    store.ratingStats(a, game.id),
+    store.ratingStats(b, game.id),
   ]);
   const outcome = E.outcome(marked.state);
   const scoreA = outcome.draw ? 0.5 : outcome.winner === "w" ? 1 : 0;
@@ -73,8 +76,8 @@ async function applyRating(store, id, state, now = Date.now()) {
     nextStatsA.l++;
     nextStatsB.w++;
   }
-  await store.updateRatings(a, nextA, nextStatsA, b, nextB, nextStatsB);
-  return { applied: true, ratings: { [a]: nextA, [b]: nextB } };
+  await store.updateRatings(a, nextA, nextStatsA, b, nextB, nextStatsB, game.id);
+  return { applied: true, game_type: game.id, ratings: { [a]: nextA, [b]: nextB } };
 }
 
 module.exports = { registerAgent, verifyAgentKey, applyRating, newRating, pairKey };

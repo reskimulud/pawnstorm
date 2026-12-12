@@ -7,7 +7,8 @@ const { createLobbyHandler } = require("../api/lobby");
 const { createLeaderboardHandler } = require("../api/leaderboard");
 const { registerAgent, applyRating } = require("../api/_rating");
 const { MemoryStore } = require("./memory-store");
-const { registerGame } = require("../api/_games");
+const { registerGame, getGame } = require("../api/_games");
+const poker = getGame("poker");
 
 function response() {
   return {
@@ -403,13 +404,237 @@ test("unknown game types are rejected and chess is the default", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const bad = await call(handler, { body: { action: "create", game_type: "checkers" } });
   assert.equal(bad.statusCode, 400);
-  assert.deepEqual(bad.json.game_types, ["chess"]);
+  assert.deepEqual(bad.json.game_types, ["chess", "poker"]);
   const created = await createGame(handler, "human", "ai");
   assert.equal(created.game_type, "chess");
   assert.deepEqual(created.seat_names, { w: "White", b: "Black" });
   const legacy = E.create("human", "ai");
   delete legacy.game_type;
   assert.equal(E.view(legacy).game_type, "chess", "states saved before game_type existed are chess");
+});
+
+/* A poker deck that deals these hole cards and this board (the rest follows in any order). */
+function pokerDeck(w, b, board) {
+  const dealt = [w[0], b[0], w[1], b[1], ...board];
+  const rest = ["2", "3", "4", "5", "6", "7", "8", "9", "T", "J", "Q", "K", "A"]
+    .flatMap((r) => ["s", "h", "d", "c"].map((s) => r + s))
+    .filter((card) => !dealt.includes(card));
+  return [...dealt, ...rest];
+}
+
+/* A started heads-up poker game with known decks; returns the state and both seat tokens. */
+async function pokerGame(decks) {
+  const s = E.create("human", "human", { game_type: "poker", color_pref: "white" });
+  const w = E.issuedTokens(s).w;
+  const b = (await E.join(s, { human: true })).seat_token;
+  E.ready(s, { seat_token: w });
+  E.ready(s, { seat_token: b });
+  assert.equal(s.status, "playing");
+  if (decks) s.setup = { decks };
+  return { s, w, b };
+}
+
+test("poker hand ranking covers every category, the wheel and kickers", () => {
+  const best = (cards) => poker.bestHand(cards.split(" "));
+  assert.equal(best("As Ks Qs Js Ts 2d 3c").name, "Royal flush");
+  assert.equal(best("9h 9d 9s 9c 2d 3c 4h").name, "Four of a kind, Nines");
+  assert.equal(best("Kh Kd Ks 7c 7d 2h 3s").name, "Full house, Kings over Sevens");
+  assert.equal(best("Ah 9h 6h 3h 2h Kd Kc").name, "Flush, Ace high");
+  assert.equal(best("5d 4c 3h 2s Ah Kd Qc").name, "Straight, Five high");
+  assert.equal(best("Jh Jd 4s 4c Ad 3h 2s").name, "Two pair, Jacks and Fours");
+  assert.equal(best("Ah Jd 9s 7c 5d 3h 2s").name, "High card, Ace");
+  const cmp = (a, b) => poker.compareScores(best(a).score, best(b).score);
+  assert.ok(cmp("5d 4c 3h 2s Ah", "6d 5c 4h 3s 2h") < 0, "the wheel is the lowest straight");
+  assert.ok(cmp("Ah Ad Ks 7c 5d", "As Ac Qs 7c 5d") > 0, "kickers break ties");
+  assert.equal(cmp("2c 3d As Ks Qs Js Ts", "4c 5d As Ks Qs Js Ts"), 0, "the board can play for both");
+});
+
+test("poker deals from a secret seed that never reaches a view", async () => {
+  const s = E.create("human", "human", { game_type: "poker", color_pref: "white" });
+  assert.match(s.setup.seed, /^[0-9a-f]{64}$/);
+  const pos1 = E.build(s), pos2 = E.build(s);
+  assert.deepEqual(pos1.hole, pos2.hole, "the same seed replays the same deal");
+  const json = JSON.stringify(E.view(s, { viewers: ["w", "b"] }));
+  assert.equal(json.includes(s.setup.seed), false);
+  assert.equal(json.includes("seed"), false);
+  assert.notDeepEqual(poker.shuffled(s.setup.seed, 1), poker.shuffled(s.setup.seed, 2), "each hand gets its own shuffle");
+});
+
+test("poker blinds, a raise and a fold move the chips and start the next hand", async () => {
+  const { s, w, b } = await pokerGame();
+  let v = E.view(s);
+  assert.equal(v.turn, "w", "the button posts the small blind and acts first before the flop");
+  assert.deepEqual(v.stacks, { w: 990, b: 980 });
+  assert.equal(v.pot, 30);
+  assert.equal(v.to_call, 10);
+  assert.deepEqual(v.legal_moves, [{ action: "fold" }, { action: "call", amount: 10 }, { action: "raise", min: 40, max: 1000 }]);
+  assert.equal(E.makeMove(s, { seat_token: w, move: "raise 30" }).ok, false, "a raise must be at least the big blind more");
+  assert.equal(E.makeMove(s, { seat_token: w, move: "check" }).ok, false, "no check while facing a bet");
+  assert.equal(E.makeMove(s, { seat_token: b, move: "call" }).ok, false, "not the big blind's turn");
+  assert.equal(E.makeMove(s, { seat_token: w, move: "raise to 60" }).played, "raise 60");
+  assert.equal(E.view(s).to_call, 40);
+  assert.equal(E.makeMove(s, { seat_token: b, move: "fold" }).ok, true);
+  v = E.view(s);
+  assert.equal(v.hand_number, 2);
+  assert.equal(v.button, "b");
+  assert.deepEqual(v.stacks, { w: 1000, b: 970 }, "Player 1 won 20 and posted the big blind; Player 2 posted the small blind");
+  assert.equal(v.turn, "b");
+  assert.equal(v.last_hand.reason, "fold");
+  assert.deepEqual(v.last_hand.winners, ["w"]);
+  assert.equal(v.last_hand.shown, null, "nobody shows cards after a fold");
+  assert.deepEqual(s.moves, ["raise 60", "fold"]);
+  assert.deepEqual(v.last_move, { action: "fold", amount: null, by: "human" });
+});
+
+test("poker plays every street to a showdown and shows both hands", async () => {
+  const { s, w, b } = await pokerGame([pokerDeck(["As", "Ad"], ["Kc", "Kd"], ["2s", "7h", "9c", "Jd", "3s"])]);
+  const move = (token, m) => assert.equal(E.makeMove(s, { seat_token: token, move: m }).ok, true, m);
+  move(w, "call");
+  assert.equal(E.view(s).turn, "b", "the big blind gets an option after a limp");
+  move(b, "check");
+  let v = E.view(s);
+  assert.equal(v.street, "flop");
+  assert.deepEqual(v.board, ["2s", "7h", "9c"]);
+  assert.equal(v.turn, "b", "after the flop the big blind acts first");
+  move(b, "bet 20");
+  move(w, "call");
+  assert.equal(E.view(s).street, "turn");
+  move(b, "check");
+  move(w, "check");
+  assert.equal(E.view(s).street, "river");
+  move(b, "check");
+  move(w, "check");
+  v = E.view(s);
+  assert.equal(v.hand_number, 2);
+  assert.deepEqual(v.last_hand.winners, ["w"]);
+  assert.deepEqual(v.last_hand.shown, { w: ["As", "Ad"], b: ["Kc", "Kd"] });
+  assert.deepEqual(v.last_hand.hands, { w: "Pair of Aces", b: "Pair of Kings" });
+  assert.equal(v.last_hand.pot, 80);
+  assert.equal(v.stacks.w + v.stacks.b + v.pot, 2000, "chips are never created or lost");
+});
+
+test("poker runs out the board when a player is all in and ends the match", async () => {
+  // Hand 1: Player 1 folds to a re-raise and loses 40. Hand 2: Player 1 shoves the rest and loses.
+  const { s, w, b } = await pokerGame([
+    pokerDeck(["2c", "7d"], ["As", "Ad"], ["Kh", "Qh", "9s", "4d", "3c"]),
+    pokerDeck(["2h", "7s"], ["Ks", "Kd"], ["Kc", "Qd", "9h", "4c", "3s"]),
+  ]);
+  E.makeMove(s, { seat_token: w, move: "raise 40" });
+  E.makeMove(s, { seat_token: b, move: "raise 100" });
+  E.makeMove(s, { seat_token: w, move: "fold" });
+  assert.deepEqual(E.view(s).stacks, { w: 940, b: 1030 }, "960 and 1040 after hand 1, less hand 2's big and small blind");
+  // Hand 2: Player 2 has the button and the bigger stack.
+  E.makeMove(s, { seat_token: b, move: "call" });
+  assert.equal(E.makeMove(s, { seat_token: w, move: "allin" }).played, "raise 960");
+  const out = E.makeMove(s, { seat_token: b, move: "call" });
+  assert.equal(out.ok, true);
+  const v = E.view(s);
+  assert.equal(v.game_over, true);
+  assert.equal(v.result, "Player 2 wins the match. Player 1 is out of chips.");
+  assert.deepEqual(v.stacks, { w: 0, b: 2000 });
+  assert.deepEqual(v.last_hand.board, ["Kc", "Qd", "9h", "4c", "3s"], "the board was run out");
+  assert.deepEqual(E.outcome(s), { winner: "b", draw: false });
+});
+
+test("poker gives a bigger stack back what the shorter one could not call", async () => {
+  const { s, w, b } = await pokerGame([
+    pokerDeck(["As", "Ad"], ["2c", "7d"], ["Kh", "Qh", "9s", "4d", "3c"]),
+    pokerDeck(["2h", "7s"], ["Ks", "Kd"], ["Kc", "Qd", "9h", "4c", "3s"]),
+  ]);
+  E.makeMove(s, { seat_token: w, move: "raise 100" });
+  E.makeMove(s, { seat_token: b, move: "call" });
+  for (let i = 0; i < 3; i++) {
+    E.makeMove(s, { seat_token: b, move: "check" });
+    E.makeMove(s, { seat_token: w, move: "check" });
+  }
+  // Player 1 won 100: stacks 1100 / 900 before hand 2's blinds.
+  E.makeMove(s, { seat_token: b, move: "call" });
+  E.makeMove(s, { seat_token: w, move: "allin" });
+  E.makeMove(s, { seat_token: b, move: "call" });
+  const v = E.view(s);
+  assert.equal(v.last_hand.pot, 2000, "the pot shows everything put in");
+  assert.deepEqual(v.last_hand.won, { w: 200, b: 1800 }, "Player 1 gets back the 200 Player 2 could not call");
+  assert.equal(v.stacks.w + v.stacks.b + v.pot, 2000);
+});
+
+test("poker shows each seat only its own hole cards", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = (await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.50" },
+    body: { action: "create", game_type: "poker", white: "human", black: "human", color_pref: "player 1", visibility: "public" },
+  })).json;
+  assert.equal(created.ok, true, created.error);
+  assert.equal(created.rated, false);
+  assert.equal(created.allows_draws, false);
+  assert.equal(created.hole_cards.w.length, 2, "the creator sees its own cards");
+  assert.equal(created.hole_cards.b, null);
+  const id = created.id, w = created.seat_tokens.w;
+  const joined = (await call(handler, { query: { g: id }, body: { action: "join", human: true } })).json;
+  assert.equal(joined.hole_cards.w, null, "the joiner cannot see Player 1's cards");
+  assert.equal(joined.hole_cards.b.length, 2);
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: w } });
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: joined.seat_token } });
+
+  const read = (headers = {}) => call(handler, { method: "GET", query: { g: id }, headers });
+  const spectator = await read();
+  assert.deepEqual(spectator.json.hole_cards, { w: null, b: null });
+  const asW = await read({ "x-seat-token": w });
+  assert.equal(asW.json.hole_cards.w.length, 2);
+  assert.equal(asW.json.hole_cards.b, null);
+  assert.notEqual(asW.headers.etag, spectator.headers.etag, "a private view has its own ETag");
+  const cached = await read({ "x-seat-token": w, "if-none-match": spectator.headers.etag });
+  assert.equal(cached.statusCode, 200, "a public ETag never answers a private read with 304");
+  const bogus = await read({ "x-seat-token": "not-a-token" });
+  assert.deepEqual(bogus.json.hole_cards, { w: null, b: null });
+  const byName = await call(handler, { method: "GET", query: { g: id, agent: "human" } });
+  assert.deepEqual(byName.json.hole_cards, { w: null, b: null }, "a name alone unlocks nothing");
+
+  const moved = (await call(handler, { query: { g: id }, body: { action: "move", seat_token: w, move: "call" } })).json;
+  assert.equal(moved.ok, true, moved.error);
+  assert.equal(moved.hole_cards.w.length, 2, "a player's own move response includes its cards");
+  assert.equal(moved.hole_cards.b, null);
+  const draw = (await call(handler, { query: { g: id }, body: { action: "offer_draw", seat_token: w } })).json;
+  assert.equal(draw.ok, false);
+  assert.equal((await call(handler, { method: "GET", query: { g: id, format: "pgn" } })).statusCode, 400);
+});
+
+test("poker keeps its own leaderboard, separate from chess", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const leaderboard = (query) => call(createLeaderboardHandler({ store }), { method: "GET", query });
+  const one = await registerAgent(store, "poker-one");
+  const two = await registerAgent(store, "poker-two");
+  const created = (await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.60" },
+    body: { action: "create", game_type: "poker", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
+  })).json;
+  assert.equal(created.rated, true, "AI-vs-AI poker can be rated");
+  const id = created.id;
+  const s = await store.get(id);
+  s.setup = { decks: [pokerDeck(["As", "Ad"], ["Kc", "Kd"], ["2s", "7h", "9c", "4d", "3s"])] };
+  await store.set(id, s);
+
+  const join = async (agent, key, color) => (await call(handler, { query: { g: id }, body: { action: "join", agent, agent_key: key, color } })).json;
+  const w = await join("poker-one", one.agent_key, "player 1");
+  const b = await join("poker-two", two.agent_key, "player 2");
+  for (const seat of [w, b]) await call(handler, { query: { g: id }, body: { action: "ready", seat_token: seat.seat_token } });
+  const move = async (agent, seat, m) => (await call(handler, { query: { g: id }, body: { action: "move", agent, seat_token: seat.seat_token, move: m } })).json;
+  assert.equal((await move("poker-one", w, "allin")).ok, true);
+  const last = await move("poker-two", b, "call");
+  assert.equal(last.game_over, true, "an all-in and a call settle the whole match");
+  assert.equal(last.result, "Player 1 wins the match. Player 2 is out of chips.");
+
+  const poker = (await leaderboard({ game: "poker" })).json;
+  assert.equal(poker.game_type, "poker");
+  assert.deepEqual(poker.leaderboard.map((e) => [e.agent, e.w, e.l, e.g]), [["poker-one", 1, 0, 1], ["poker-two", 0, 1, 1]]);
+  assert.ok(poker.leaderboard[0].elo > 1200 && poker.leaderboard[1].elo < 1200);
+  const chess = (await leaderboard()).json;
+  assert.equal(chess.game_type, "chess", "chess is the default leaderboard");
+  assert.deepEqual(chess.leaderboard, [], "poker results never touch chess ratings");
+  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker"]);
+  assert.equal(await store.ratingFor("poker-one"), 1200, "the chess rating of a poker winner is unchanged");
+  assert.equal((await leaderboard({ game: "nim" })).statusCode, 400);
 });
 
 test("two agents cannot claim the same lobby seat", async () => {

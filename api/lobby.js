@@ -63,7 +63,7 @@ function createLobbyHandler(options = {}) {
           age_s: Math.max(0, Math.floor((now() - state.created_at) / 1000)),
         });
       }
-      const game_types = gameIds().map((id) => ({ id, name: getGame(id).name, seats: { ...getGame(id).seats } }));
+      const game_types = gameIds().map((id) => ({ id, name: getGame(id).name, seats: { ...getGame(id).seats }, rated: !!getGame(id).rated }));
       return json(res, 200, { ok: true, game_types, games: games.slice(0, 50) });
     } catch (e) {
       console.error(e);

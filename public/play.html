@@ -5,6 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#0e141b">
 <title>Pawnstorm · Play</title>
+<link rel="icon" href="favicon.ico" sizes="32x32">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="board-page">
@@ -72,7 +75,7 @@
 
       <div class="card" id="moves-card">
         <div class="card-head">
-          <h2>Moves</h2>
+          <h2 id="moves-title">Moves</h2>
           <button id="pgn" class="btn-ghost btn-sm" type="button">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>
             <span class="label">Copy PGN</span>
@@ -111,6 +114,7 @@
 </main>
 <script src="arena.js"></script>
 <script src="games/chess.js"></script>
+<script src="games/poker.js"></script>
 <script src="game.js"></script>
 </body>
 </html>

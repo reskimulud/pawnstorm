@@ -21,7 +21,7 @@ const POLL_INTERVAL = 1000;
 const cors = (res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-None-Match");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, If-None-Match, X-Seat-Token");
   res.setHeader("Access-Control-Expose-Headers", "ETag, Retry-After");
 };
 const json = (res, code, body) => {
@@ -30,10 +30,15 @@ const json = (res, code, body) => {
   res.end(JSON.stringify(body));
 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const etag = (rev) => `"${rev}"`;
-const matchesEtag = (header, rev) => {
+/* Seat tokens sent with a read (header X-Seat-Token, comma-separated) unlock that seat's hidden cards. */
+const seatTokensFrom = (req) => String(req.headers["x-seat-token"] || "").split(",").map((t) => t.trim()).filter(Boolean).slice(0, 2);
+/* A view with hidden information differs per reader, so its ETag does too. */
+const etag = (rev, tokens = []) => tokens.length
+  ? `"${rev}-${crypto.createHash("sha256").update(tokens.join(",")).digest("hex").slice(0, 12)}"`
+  : `"${rev}"`;
+const matchesEtag = (header, rev, tokens) => {
   if (!header) return false;
-  return String(header).split(",").some((value) => value.trim() === etag(rev));
+  return String(header).split(",").some((value) => value.trim() === etag(rev, tokens));
 };
 
 /* legal: the legal moves as plain strings. */
@@ -45,7 +50,7 @@ function position(id, v, game, legal) {
     v.you_are ? `You: ${v.you_are}${v.my_turn ? " — YOUR TURN" : " — waiting"}` : "",
     `Rev: ${v.rev}`,
     `Ply: ${v.ply}`,
-    v.clock ? `Clock: white=${Math.max(0, Math.ceil(v.clock.w_ms / 1000))}s black=${Math.max(0, Math.ceil(v.clock.b_ms / 1000))}s` : "",
+    v.clock ? `Clock: ${v.seat_names.w.toLowerCase()}=${Math.max(0, Math.ceil(v.clock.w_ms / 1000))}s ${v.seat_names.b.toLowerCase()}=${Math.max(0, Math.ceil(v.clock.b_ms / 1000))}s` : "",
     `Moves: ${v.history_pairs.join(" ") || "-"}`,
     ...game.describe(v),
     "",
@@ -72,7 +77,9 @@ function instructions(id, v, url, game, legal) {
     "   With auto_start, play begins when every seat is filled and ready. Otherwise the creator calls start.",
     `5. Move: POST ${url} {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"${game.moveExample}","comment":"optional"}`,
     `   Write moves as ${game.moveHelp}. Illegal move answers ok:false plus legal_moves.`,
-    `6. Draws: offer_draw, accept_draw, decline_draw, or claim_draw with seat_token.`,
+    game.draws === false
+      ? `6. ${game.name} has no draw offers. Hidden cards: send header X-Seat-Token: <saved token> on GET, or POST {"action":"state","seat_token":"<saved token>"}, to see your own.`
+      : `6. Draws: offer_draw, accept_draw, decline_draw, or claim_draw with seat_token.`,
     `7. Resign: POST ${url} {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
     "   Clocks are checked on every request and at their deadline. Timeout/idle results carry timeout:true or idle_forfeit:true.",
     "   Comments are spectator-only; they are never included in agent responses.",
@@ -109,7 +116,8 @@ async function notifyTurn(id, s, url, options = {}) {
     if (!seat.webhook || !seat.agent || !seat.webhook_secret) return;
     const webhook = await E.safeWebhook(seat.webhook, lookup);
     if (!webhook) return;
-    const body = JSON.stringify({ event: "your_turn", agent: seat.agent, id, ...E.view(s, { agent: seat.agent, url }) });
+    // Signed with the seat's webhook secret, so it may carry that seat's own hidden cards.
+    const body = JSON.stringify({ event: "your_turn", agent: seat.agent, id, ...E.view(s, { agent: seat.agent, url, viewers: [v.turn] }) });
     const signature = crypto.createHmac("sha256", seat.webhook_secret).update(body).digest("hex");
     const r = await fetchImpl(webhook, {
       method: "POST",
@@ -181,8 +189,9 @@ function createGameHandler(options = {}) {
           if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
           rev = s.rev || 0;
         }
-        if (since === null && matchesEtag(req.headers["if-none-match"], rev)) {
-          res.setHeader("ETag", etag(rev));
+        const readTokens = seatTokensFrom(req);
+        if (since === null && matchesEtag(req.headers["if-none-match"], rev, readTokens)) {
+          res.setHeader("ETag", etag(rev, readTokens));
           res.statusCode = 304;
           return res.end();
         }
@@ -222,15 +231,15 @@ function createGameHandler(options = {}) {
           currentRev = s.rev || currentRev;
         }
 
-        if (matchesEtag(req.headers["if-none-match"], rev)) {
-          res.setHeader("ETag", etag(rev));
+        if (matchesEtag(req.headers["if-none-match"], rev, readTokens)) {
+          res.setHeader("ETag", etag(rev, readTokens));
           res.statusCode = 304;
           return res.end();
         }
 
         const agent = req.query.agent;
         const spectator = req.query.spectator === "1" && !agent;
-        const v = E.view(s, { agent, url, now: now(), spectator });
+        const v = E.view(s, { agent, url, now: now(), spectator, seat_tokens: readTokens });
         const game = E.gameOf(s);
         const format = req.query.format;
         if (format === "pgn") {
@@ -239,10 +248,10 @@ function createGameHandler(options = {}) {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
           return res.end(record);
         }
-        res.setHeader("ETag", etag(rev));
+        res.setHeader("ETag", etag(rev, readTokens));
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          const legal = v.game_over ? [] : game.moveNames(game.replay(s.moves));
+          const legal = v.game_over ? [] : game.moveNames(E.build(s));
           return res.end(format === "agent" ? instructions(id, v, url, game, legal) : position(id, v, game, legal));
         }
         return json(res, 200, {
@@ -299,12 +308,13 @@ function createGameHandler(options = {}) {
         const gid = crypto.randomBytes(10).toString("hex");
         await storeImpl.set(gid, s);
         if (s.visibility === "public" && s.status === "lobby") await storeImpl.lobbyAdd(gid, s);
+        const seatTokens = E.issuedTokens(s);
         return json(res, 200, {
           ok: true,
           id: gid,
           owner_token: E.ownerToken(s),
-          seat_tokens: E.issuedTokens(s),
-          ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}`, spectator: body.spectator === true && !body.agent }),
+          seat_tokens: seatTokens,
+          ...E.view(s, { agent: body.agent, url: `${origin}/api/game?g=${gid}`, spectator: body.spectator === true && !body.agent, viewers: Object.keys(seatTokens) }),
         });
       }
 
@@ -330,7 +340,7 @@ function createGameHandler(options = {}) {
           ok: true, id,
           timeout: !!result.out.timeout,
           idle_forfeit: !!result.state.idle_forfeit,
-          ...E.view(result.state, { agent: body.agent, url, now: now(), spectator: body.spectator === true && !body.agent }),
+          ...E.view(result.state, { agent: body.agent, url, now: now(), spectator: body.spectator === true && !body.agent, seat_tokens: [body.seat_token, ...seatTokensFrom(req)] }),
         });
       }
       const result = await mutate(storeImpl, id, async (s) => {
@@ -374,6 +384,9 @@ function createGameHandler(options = {}) {
           url,
           now: now(),
           spectator: body.spectator === true && !body.agent,
+          // The caller's own seats: the token it acted with, any it sent as a header, and any it was just given.
+          seat_tokens: [body.seat_token, ...seatTokensFrom(req)],
+          viewers: [result.out.you_play, ...Object.keys(result.out.seat_tokens || {})].filter(Boolean),
         }),
         // A human join has no agent name, so the view cannot tell which seat was taken: keep join's answer.
         ...(result.out.you_play ? { you_play: result.out.you_play, you_are: result.out.you_are } : {}),

@@ -16,7 +16,8 @@ const gameOf = (s) => {
   return game;
 };
 const validGameType = (id) => !!getGame(id);
-const build = (s) => gameOf(s).replay(s.moves);
+/* The position after the stored moves. setup is the game's secret per-game data (poker's deck seed). */
+const build = (s) => gameOf(s).replay(s.moves, s.setup);
 const over = (s, pos) => !!s.resigned || statusOf(s) === "finished" || !!gameOf(s).ending(pos, s.moves);
 /* "white", "black", "w", "first" or the game's own seat name ("red") -> "w" | "b". */
 const seatFromName = (game, name) => ({
@@ -125,7 +126,7 @@ function clockRemaining(s, color, now) {
 function resolveClock(s, now) {
   if (statusOf(s) !== "playing" || !s.clock?.running) return { ok: true, timeout: false };
   const game = gameOf(s);
-  const pos = game.replay(s.moves);
+  const pos = game.replay(s.moves, s.setup);
   if (over(s, pos)) return { ok: true, timeout: false };
   const turn = game.turn(pos);
   if (clockRemaining(s, turn, now) > 0) return { ok: true, timeout: false };
@@ -241,17 +242,22 @@ function next(v, s, agent, url) {
   }
   return {
     call: q,
-    why: `Your turn. Move, offer a draw with {"action":"offer_draw","seat_token":"<saved token>"}, or claim a draw with {"action":"claim_draw","seat_token":"<saved token>"}.`,
+    why: v.allows_draws
+      ? `Your turn. Move, offer a draw with {"action":"offer_draw","seat_token":"<saved token>"}, or claim a draw with {"action":"claim_draw","seat_token":"<saved token>"}.`
+      : `Your turn. POST {"action":"move","seat_token":"<saved token>","move":"..."}.`,
   };
 }
 
-function view(s, { agent, url, now = Date.now(), spectator = false } = {}) {
+/* viewers / seat_tokens: the seats whose hidden information (poker hole cards) this view may show.
+ * An agent name alone never unlocks it; a seat_token does. */
+function view(s, { agent, url, now = Date.now(), spectator = false, viewers = [], seat_tokens = [] } = {}) {
   const game = gameOf(s);
-  const pos = game.replay(s.moves), done = over(s, pos);
+  const pos = game.replay(s.moves, s.setup), done = over(s, pos);
   const N = game.seats;
   const history = game.history ? game.history(pos) : s.moves.slice();
   const turn = game.turn(pos);
-  const { last_move: last, ...board } = game.view(pos, s.moves);
+  const allowed = ["w", "b"].filter((c) => viewers.includes(c) || seatsFor(s, seat_tokens).includes(c));
+  const { last_move: last, ...board } = game.view(pos, s.moves, allowed);
   const you_play = agent ? ["w", "b"].find((c) => s.seats[c].agent === agent) || null : null;
   const playing = !done && statusOf(s) === "playing";
   const v = {
@@ -265,7 +271,8 @@ function view(s, { agent, url, now = Date.now(), spectator = false } = {}) {
     time_control: s.time_control || null,
     clock: clockView(s, now),
     draw_offer: s.draw_offer ? { from: s.draw_offer.from, to: other(s.draw_offer.from), expires_at: s.draw_offer.offered_at + 60000 } : null,
-    draw_claim: playing && game.claimableDraw ? game.claimableDraw(pos, s.moves) : null,
+    allows_draws: game.draws !== false,
+    draw_claim: playing && game.draws !== false && game.claimableDraw ? game.claimableDraw(pos, s.moves) : null,
     idle_forfeit_at: s.idle_started_at ? s.idle_started_at + IDLE_FORFEIT_MS : null,
     created_at: s.created_at || null,
     ...board,
@@ -293,7 +300,7 @@ function lastMove(s, { color, ...move }) {
 function pgnWithHeaders(s, { comments = false } = {}) {
   const game = gameOf(s);
   if (!game.record) return null;
-  const pos = game.replay(s.moves);
+  const pos = game.replay(s.moves, s.setup);
   return game.record(pos, {
     players: { w: agentOf(s, "w"), b: agentOf(s, "b") },
     verdict: verdict(s, pos),
@@ -312,13 +319,14 @@ const create = (white = "human", black = "ai", options = {}) => {
   const allAi = types.w === "ai" && types.b === "ai";
   const ownerToken = crypto.randomBytes(32).toString("hex");
   const defaultControl = white === "ai" && black === "ai" && visibility === "public"
-    ? { base_ms: 600000, inc_ms: 5000 }
+    ? game.defaultTimeControl || { base_ms: 600000, inc_ms: 5000 }
     : null;
   const timeControl = options.time_control === undefined ? defaultControl : normalizeTimeControl(options.time_control);
   const s = {
     rev: 0,
     status: "lobby",
     game_type: game.id,
+    ...(game.setup ? { setup: game.setup() } : {}),
     visibility,
     // Elo only ever applies between two registered agents, so a room with a human seat is always casual.
     rated: allAi && !!game.rated && (options.rated === undefined ? visibility === "public" : !!options.rated),
@@ -500,12 +508,21 @@ function start(s, { owner_token, now = Date.now() } = {}) {
   return { ok: true };
 }
 
+/* The seats these tokens belong to, for views that show a seat its own hidden information. */
+function seatsFor(s, tokens) {
+  const list = (Array.isArray(tokens) ? tokens : [tokens]).filter((t) => typeof t === "string" && t);
+  return ["w", "b"].filter((c) => list.some((t) => validSeatToken(s.seats[c], t)));
+}
+
 function seatColor(s, seat_token) {
   return ["w", "b"].find((c) => validSeatToken(s.seats[c], seat_token)) || null;
 }
 
+const noDraws = (s) => ({ ok: false, error: `${gameOf(s).name} has no draw offers or claims.` });
+
 function offerDraw(s, { seat_token, now = Date.now() } = {}) {
   if (statusOf(s) !== "playing") return { ok: false, error: "Game is not playing." };
+  if (gameOf(s).draws === false) return noDraws(s);
   resolveDrawOffer(s, now);
   const color = seatColor(s, seat_token);
   if (!color) return { ok: false, error: "Invalid or missing seat_token." };
@@ -520,6 +537,7 @@ function offerDraw(s, { seat_token, now = Date.now() } = {}) {
 
 function respondDraw(s, { seat_token, decision, now = Date.now() } = {}) {
   if (statusOf(s) !== "playing") return { ok: false, error: "Game is not playing." };
+  if (gameOf(s).draws === false) return noDraws(s);
   resolveDrawOffer(s, now);
   const color = seatColor(s, seat_token);
   if (!color) return { ok: false, error: "Invalid or missing seat_token." };
@@ -536,9 +554,10 @@ function respondDraw(s, { seat_token, decision, now = Date.now() } = {}) {
 
 function claimDraw(s, { seat_token, now = Date.now() } = {}) {
   if (statusOf(s) !== "playing") return { ok: false, error: "Game is not playing." };
+  if (gameOf(s).draws === false) return noDraws(s);
   if (!seatColor(s, seat_token)) return { ok: false, error: "Invalid or missing seat_token." };
   const game = gameOf(s);
-  const rule = game.claimableDraw ? game.claimableDraw(game.replay(s.moves), s.moves) : null;
+  const rule = game.claimableDraw ? game.claimableDraw(game.replay(s.moves, s.setup), s.moves) : null;
   if (!rule) return { ok: false, error: "No draw claim is available." };
   s.status = "finished";
   s.result = `Draw by ${rule}.`;
@@ -552,7 +571,7 @@ function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}
   if (clockOut.timeout) return { ...clockOut, ok: false };
   if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
   const game = gameOf(s);
-  const pos = game.replay(s.moves);
+  const pos = game.replay(s.moves, s.setup);
   if (over(s, pos)) return { ok: false, error: "Game is over.", result: result(s, pos) };
   if (typeof move !== "string" || move.length > 16 || !move.trim()) return { ok: false, error: `Provide 'move' (max 16 characters) as ${game.moveHelp}.` };
   if (comment !== undefined && sanitizeComment(comment) === null) return { ok: false, error: "comment must be a string of at most 280 characters." };
@@ -638,6 +657,11 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
     }
   }
   s.moves = [];
+  s.comments = {};
+  // A new game gets new secret setup (a new deck seed for poker).
+  const setup = gameOf(s).setup?.();
+  if (setup) s.setup = setup;
+  else delete s.setup;
   s.resigned = null;
   s.seats = seats;
   s.status = "playing";
@@ -652,7 +676,7 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
 }
 
 module.exports = {
-  create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw,
+  create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw, seatsFor, build,
   makeMove, resign, newGame, pgnWithHeaders,
   safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome, seatOpen,
   resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME, validGameType, gameOf,

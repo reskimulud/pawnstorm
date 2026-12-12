@@ -24,10 +24,9 @@ function statusText() {
 function render() {
   if (!S) return;
   const next = Arena.gameFor(S);
-  if (next !== game) {
+  if (next !== game || !board) {
     game = next;
-    board = game ? game.createBoard($("board-frame"), {}) : null;
-    Arena.fitBoard(game?.aspect);
+    board = Arena.mountBoard(game, {});
   }
   Arena.placeSeats(flipped);
   board?.render(S, { flipped, canMove: () => false });
@@ -37,7 +36,7 @@ function render() {
   if (game?.recordLabel && !$("pgn").classList.contains("copied")) $("pgn").querySelector(".label").textContent = `Copy ${game.recordLabel}`;
   Arena.renderPlayers(S, game, describeSeat);
   Arena.renderClocks(S, clockAnchor);
-  Arena.renderMoves($("moves"), S);
+  Arena.renderMoves($("moves"), S, game);
   Arena.fitBoard();
 }
 
@@ -48,9 +47,27 @@ async function pull() {
   if (!Arena.isState(out)) throw new Error(out.error || "Could not load game.");
   S = out;
   clockAnchor = Date.now();
+  loadRatings(S.game_type);
   // Start from the human's side when a human plays the second seat, until the viewer flips it.
   if (!flipChosen) flipped = S.seats.b.type === "human" && S.seats.w.type !== "human";
   render();
+}
+
+/* Elo next to agent names comes from the leaderboard of the game being watched, loaded once. */
+let ratingsFor = null;
+async function loadRatings(gameType) {
+  if (!gameType || ratingsFor === gameType) return;
+  ratingsFor = gameType;
+  try {
+    const r = await fetch(`/api/leaderboard?game=${encodeURIComponent(gameType)}`);
+    const out = await r.json();
+    if (out.ok) {
+      ratings = new Map(out.leaderboard.map((entry) => [entry.agent, entry.elo]));
+      render();
+    }
+  } catch (e) {
+    // Elo is optional for spectators; games without a leaderboard simply show none.
+  }
 }
 
 $("flip").onclick = () => {
@@ -79,13 +96,6 @@ $("pgn").onclick = async () => {
     return;
   }
   $("play-link").href = `play.html?g=${GID}`;
-  try {
-    const r = await fetch("/api/leaderboard");
-    const out = await r.json();
-    if (out.ok) ratings = new Map(out.leaderboard.map((entry) => [entry.agent, entry.elo]));
-  } catch (e) {
-    // Elo is optional for spectators.
-  }
   setInterval(() => Arena.renderClocks(S, clockAnchor), 250);
   for (;;) {
     try {
