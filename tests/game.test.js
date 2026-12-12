@@ -9,6 +9,7 @@ const { registerAgent, applyRating } = require("../api/_rating");
 const { MemoryStore } = require("./memory-store");
 const { registerGame, getGame } = require("../api/_games");
 const poker = getGame("poker");
+const ultimate = getGame("ultimate-tic-tac-toe");
 
 function response() {
   return {
@@ -348,6 +349,77 @@ const nim = {
   describe: (v) => [`Stones left: ${v.stones_left}`],
 };
 
+test("Ultimate Tic-Tac-Toe routes moves and rejects moves outside the required board", () => {
+  const pos = ultimate.replay([]);
+  assert.equal(ultimate.legalMoves(pos).length, 81);
+  assert.equal(ultimate.play(pos, "0-0"), "0-0");
+  assert.equal(pos.activeBoard, 0);
+  assert.equal(ultimate.turn(pos), "b");
+  assert.equal(ultimate.play(pos, "1-1"), null, "the move must be in the routed board");
+  assert.equal(ultimate.play(pos, "0-0"), null, "an occupied cell cannot be played again");
+  assert.equal(ultimate.play(pos, "0-1"), "0-1");
+  assert.equal(pos.activeBoard, 1);
+  assert.ok(ultimate.legalMoves(pos).every((move) => move.board === 1));
+});
+
+test("Ultimate Tic-Tac-Toe closes won boards and routes closed targets freely", () => {
+  const pos = ultimate.replay([]);
+  pos.boards[0] = ["w", "w", null, "b", "b", null, null, null, null];
+  pos.boards[2] = Array(9).fill("b");
+  pos.winners[2] = "b";
+  pos.activeBoard = 0;
+  assert.equal(ultimate.play(pos, "0-2"), "0-2");
+  assert.equal(pos.winners[0], "w");
+  assert.equal(pos.activeBoard, null, "a move targeting an already closed board frees the next move");
+  assert.ok(ultimate.legalMoves(pos).every(({ board }) => board !== 0 && board !== 2));
+  assert.deepEqual(ultimate.view(pos).last_move, { board: 0, cell: 2, color: "w" });
+
+  const won = ultimate.replay([]);
+  won.winners.splice(0, 3, "w", "w", "w");
+  assert.deepEqual(ultimate.ending(won), { winner: "w", result: "X wins the match." });
+
+  const drawn = ultimate.replay([]);
+  const noLine = ["w", "w", "b", "b", "b", "w", "w", "w", "b"];
+  drawn.boards = Array.from({ length: 9 }, () => noLine.slice());
+  assert.deepEqual(ultimate.ending(drawn), { winner: null, result: "Draw: all small boards are complete." });
+});
+
+test("Ultimate Tic-Tac-Toe is selectable and playable through the game API", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    body: {
+      action: "create",
+      game_type: "ultimate-tic-tac-toe",
+      white: "human",
+      black: "human",
+      color_pref: "x",
+      visibility: "private",
+    },
+  });
+  assert.equal(created.json.ok, true, created.json.error);
+  assert.equal(created.json.game_name, "Ultimate Tic-Tac-Toe");
+  assert.equal(created.json.rated, false);
+  const id = created.json.id;
+  const x = created.json.seat_tokens.w;
+  const o = (await call(handler, {
+    query: { g: id },
+    body: { action: "join", human: true, color: "o" },
+  })).json;
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: x } });
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: o.seat_token } });
+
+  const first = await call(handler, { query: { g: id }, body: { action: "move", seat_token: x, move: "0-0" } });
+  assert.equal(first.json.ok, true, first.json.error);
+  assert.equal(first.json.active_board, 0);
+  const wrongBoard = await call(handler, { query: { g: id }, body: { action: "move", seat_token: o.seat_token, move: "1-1" } });
+  assert.equal(wrongBoard.json.ok, false);
+  const second = await call(handler, { query: { g: id }, body: { action: "move", seat_token: o.seat_token, move: "0-1" } });
+  assert.equal(second.json.ok, true, second.json.error);
+  assert.equal(second.json.active_board, 1);
+  assert.deepEqual(second.json.history, ["0-0", "0-1"]);
+});
+
 test("another game plugs into the arena without engine changes", async () => {
   const unregister = registerGame(nim);
   try {
@@ -404,7 +476,7 @@ test("unknown game types are rejected and chess is the default", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const bad = await call(handler, { body: { action: "create", game_type: "checkers" } });
   assert.equal(bad.statusCode, 400);
-  assert.deepEqual(bad.json.game_types, ["chess", "poker"]);
+  assert.deepEqual(bad.json.game_types, ["chess", "poker", "ultimate-tic-tac-toe"]);
   const created = await createGame(handler, "human", "ai");
   assert.equal(created.game_type, "chess");
   assert.deepEqual(created.seat_names, { w: "White", b: "Black" });
