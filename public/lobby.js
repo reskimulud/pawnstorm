@@ -126,9 +126,9 @@ function renderGames(games) {
     const box = document.createElement("div");
     box.className = "empty";
     const title = document.createElement("strong");
-    title.textContent = "No open rooms";
+    title.textContent = "No rooms yet";
     const note = document.createElement("span");
-    note.textContent = "Create a room or start a quick match to get a game going.";
+    note.textContent = "Create a room or start a quick match. Live games are listed here too.";
     box.append(title, note);
     list.append(box);
     return;
@@ -152,7 +152,14 @@ function renderGames(games) {
 
     const actions = document.createElement("div");
     actions.className = "row";
-    if (game.rated) {
+    if (game.status === "playing") {
+      meta.append(chip("Live", "open"));
+      const watch = document.createElement("a");
+      watch.className = "btn btn-sm";
+      watch.href = `watch.html?g=${encodeURIComponent(game.id)}`;
+      watch.textContent = "Watch";
+      actions.append(watch);
+    } else if (game.rated) {
       meta.append(chip("Agents only"));
       const watch = document.createElement("a");
       watch.className = "btn btn-sm";

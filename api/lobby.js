@@ -38,16 +38,18 @@ function createLobbyHandler(options = {}) {
           continue;
         }
         const state = await storeImpl.get(entry.id);
-        const openSeats = state && (state.status || "playing") === "lobby"
+        const status = state ? state.status || "playing" : null;
+        const openSeats = status === "lobby"
           ? ["w", "b"].filter((color) => state.seats[color].type === "ai" && !state.seats[color].agent)
           : [];
-        const stale = now() - (state?.created_at || entry.created_at) > LOBBY_MAX_AGE;
-        if (!state || state.visibility !== "public" || state.status !== "lobby" || !openSeats.length || stale) {
+        const stale = status === "lobby" && now() - (state?.created_at || entry.created_at) > LOBBY_MAX_AGE;
+        if (!state || state.visibility !== "public" || status === "finished" || stale || (status === "lobby" && !openSeats.length)) {
           await storeImpl.lobbyRemove(entry.id, state?.owner_key || "");
           continue;
         }
         games.push({
           id: entry.id,
+          status,
           open_seats: openSeats,
           time_control: state.time_control || null,
           rated: !!state.rated,

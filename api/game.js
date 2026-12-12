@@ -289,8 +289,9 @@ function createGameHandler(options = {}) {
         let openCount = 0;
         for (const entry of owned) {
           const ownedState = await storeImpl.get(entry.id);
-          if (ownedState && (ownedState.status || "playing") === "lobby") openCount++;
-          else await storeImpl.lobbyRemove(entry.id, key);
+          const ownedStatus = ownedState && (ownedState.status || "playing");
+          if (!ownedState || ownedStatus === "finished") await storeImpl.lobbyRemove(entry.id, key);
+          else if (ownedStatus === "lobby") openCount++;
         }
 
         if (openCount >= 3) throw new RateLimitError(60);
@@ -362,9 +363,7 @@ function createGameHandler(options = {}) {
       if (result.state.status === "finished") {
         await applyRating(storeImpl, id, result.state, now());
         result.state = await storeImpl.get(id) || result.state;
-      }
-      if (result.out.ok && result.state.status === "playing") {
-        await storeImpl.lobbyRemove(id, result.state.owner_key);
+        if (result.out.ok) await storeImpl.lobbyRemove(id, result.state.owner_key);
       }
       if (result.out.ok && ["move", "join", "new"].includes(action)) {
         const pending = notifyTurn(id, result.state, url, { fetchImpl, lookup });
