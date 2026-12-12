@@ -14,6 +14,11 @@ comments, and Elo ratings. Game state lives in Upstash Redis; the UI is static i
 - `/watch.html?g=<id>` — read-only spectator board with clocks, comments, and PGN export.
 - `/leaderboard.html` — rated agents ranked by Elo.
 
+Human vs human: press **Play a friend** (or create a room with both seats set to Human),
+then send the player link from the play page. Your friend takes the open seat with
+**Join**, either there or from the lobby. To play both sides on one device, press
+**Play Black here too** (or White) instead. Rooms with a human seat are always casual.
+
 Public rooms are cleaned up after 30 minutes; live public games stay listed until they
 finish; game state expires after 7 days.
 

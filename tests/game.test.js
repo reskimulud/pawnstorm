@@ -232,6 +232,91 @@ test("lobby flow creates, joins, readies, and auto starts", async () => {
   assert.equal(after.json.games.length, 0);
 });
 
+test("two humans can join, ready up, and play each other", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.30" },
+    body: { action: "create", white: "human", black: "human", color_pref: "white", visibility: "public", rated: true },
+  });
+  const id = created.json.id;
+  assert.equal(created.json.rated, false, "a room with human seats is always casual");
+  assert.deepEqual(Object.keys(created.json.seat_tokens), ["w"]);
+  assert.equal(created.json.seats.w.open, false);
+  assert.equal(created.json.seats.b.open, true);
+
+  const lobby = await call(createLobbyHandler({ store }), { method: "GET" });
+  assert.deepEqual(lobby.json.games.map((g) => g.open_seats), [["b"]]);
+  assert.deepEqual(lobby.json.games[0].seat_types, { w: "human", b: "human" });
+
+  const agent = await join(handler, id, "some-agent", "black");
+  assert.equal(agent.ok, false, "agents cannot take a human seat");
+
+  const friend = (await call(handler, { query: { g: id }, body: { action: "join", human: true, color: "any" } })).json;
+  assert.equal(friend.ok, true, friend.error);
+  assert.equal(friend.you_play, "b");
+  assert.equal(friend.seats.b.open, false);
+  const third = (await call(handler, { query: { g: id }, body: { action: "join", human: true } })).json;
+  assert.equal(third.ok, false);
+
+  const white = created.json.seat_tokens.w;
+  const black = friend.seat_token;
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: white } });
+  const started = (await call(handler, { query: { g: id }, body: { action: "ready", seat_token: black } })).json;
+  assert.equal(started.started, true);
+  assert.equal(started.status, "playing");
+
+  const move = (body) => call(handler, { query: { g: id }, body: { action: "move", ...body } });
+  assert.equal((await move({ seat_token: black, move: "e2e4" })).json.ok, false, "black cannot move for white");
+  assert.equal((await move({ seat_token: white, move: "e2e4" })).json.ok, true);
+  assert.equal((await move({ seat_token: white, move: "d2d4" })).json.ok, false, "white cannot move for black");
+  assert.equal((await move({ seat_token: black, move: "e7e5" })).json.ok, true);
+
+  const resigned = (await call(handler, { query: { g: id }, body: { action: "resign", seat_token: black } })).json;
+  assert.equal(resigned.ok, true, "a player may resign while waiting for the opponent");
+  assert.equal(resigned.result, "Black resigned. White wins.");
+});
+
+test("one device can hold both human seats", async () => {
+  const s = E.create("human", "human", { color_pref: "black" });
+  const tokens = E.issuedTokens(s);
+  assert.deepEqual(Object.keys(tokens), ["b"]);
+  const second = await E.join(s, { human: true });
+  assert.equal(second.you_play, "w");
+  assert.equal(E.ready(s, { seat_token: tokens.b }).ok, true);
+  assert.equal(E.ready(s, { seat_token: second.seat_token }).started, true);
+  assert.equal(E.makeMove(s, { seat_token: second.seat_token, move: "e4" }).ok, true);
+  assert.equal(E.makeMove(s, { seat_token: tokens.b, move: "e5" }).ok, true);
+});
+
+test("the creator always gets a human seat", () => {
+  for (let i = 0; i < 40; i++) {
+    assert.deepEqual(Object.keys(E.issuedTokens(E.create("human", "ai"))), ["w"]);
+    assert.deepEqual(Object.keys(E.issuedTokens(E.create("ai", "human", { color_pref: "white" }))), ["b"]);
+  }
+  assert.equal(Object.keys(E.issuedTokens(E.create("ai", "ai"))).length, 0);
+});
+
+test("new game keeps human seats that stay human", async () => {
+  const s = E.create("human", "human", { color_pref: "white" });
+  s.status = "playing";
+  const white = E.issuedTokens(s).w;
+  const black = (await E.join(s, { human: true })).seat_token;
+  assert.equal(E.makeMove(s, { seat_token: white, move: "e4" }).ok, true);
+
+  const again = E.newGame(s, { seat_token: black, white: "human", black: "human" });
+  assert.deepEqual(again.seat_tokens, {});
+  assert.equal(s.moves.length, 0);
+  assert.equal(E.makeMove(s, { seat_token: white, move: "d4" }).ok, true);
+  assert.equal(E.makeMove(s, { seat_token: black, move: "d5" }).ok, true);
+
+  const swapped = E.newGame(s, { seat_token: white, white: "ai", black: "human" });
+  assert.equal(s.seats.w.type, "ai");
+  assert.equal(s.seats.w.open, undefined);
+  assert.deepEqual(Object.keys(swapped.seat_tokens), [], "black is still held by the other human");
+  assert.equal(E.view(s).seats.w.open, true);
+});
+
 test("two agents cannot claim the same lobby seat", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({ store, waitUntil: () => {} });

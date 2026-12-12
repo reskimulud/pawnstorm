@@ -11,6 +11,12 @@ function save(id, data) {
   if (data.owner_token) localStorage.setItem(`pawnstorm:owner:${id}`, data.owner_token);
 }
 
+function addToken(id, color, token) {
+  let current = {};
+  try { current = JSON.parse(localStorage.getItem(tokenKey(id)) || "{}"); } catch (e) { current = {}; }
+  localStorage.setItem(tokenKey(id), JSON.stringify({ ...current, [color]: token }));
+}
+
 function say(text) {
   $("lobby-status").textContent = text;
 }
@@ -63,6 +69,31 @@ async function quickMatch() {
   }
 }
 
+/* A private casual room with two human seats; the play page hands out the invite link. */
+async function friendMatch() {
+  const button = $("friend-play");
+  button.disabled = true;
+  button.textContent = "Creating…";
+  say("");
+  try {
+    const out = await post({ action: "create", white: "human", black: "human", color_pref: "random", visibility: "private", rated: false });
+    save(out.id, out);
+    location.href = `play.html?g=${out.id}`;
+  } catch (e) {
+    say(e.message);
+    button.disabled = false;
+    button.textContent = "Play a friend";
+  }
+}
+
+/* Elo applies only between two agents, so a room with a human seat is always casual. */
+function syncRated() {
+  const hasHuman = $("white").value === "human" || $("black").value === "human";
+  $("rated").disabled = hasHuman;
+  if (hasHuman) $("rated").checked = false;
+  $("rated-note").hidden = !hasHuman;
+}
+
 async function createLobby() {
   const controls = {
     none: null,
@@ -79,7 +110,7 @@ async function createLobby() {
     black: $("black").value,
     color_pref: $("color-pref").value,
     visibility: $("visibility").value,
-    rated: $("rated").checked,
+    rated: $("rated").checked && !$("rated").disabled,
     auto_start: $("auto-start").checked,
   };
   if (selectedControl !== "default") body.time_control = controls[selectedControl];
@@ -110,7 +141,7 @@ async function join(id, button) {
     });
     const out = await r.json();
     if (!out.ok) throw new Error(out.error || "Could not join this room.");
-    localStorage.setItem(tokenKey(id), JSON.stringify({ [out.you_play]: out.seat_token }));
+    addToken(id, out.you_play, out.seat_token);
     location.href = `play.html?g=${encodeURIComponent(id)}`;
   } catch (e) {
     say(e.message);
@@ -148,7 +179,10 @@ function renderGames(games) {
     meta.className = "room-meta";
     meta.append(chip(game.rated ? "Rated" : "Casual", game.rated ? "rated" : ""));
     meta.append(chip(timeLabel(game.time_control)));
-    for (const seat of game.open_seats) meta.append(chip(`Open: ${COLOR_NAME[seat]}`, "open"));
+    for (const seat of game.open_seats) {
+      const kind = game.seat_types?.[seat] === "human" ? "human" : "agent";
+      meta.append(chip(`Open: ${COLOR_NAME[seat]} (${kind})`, "open"));
+    }
 
     const actions = document.createElement("div");
     actions.className = "row";
@@ -203,6 +237,10 @@ async function load() {
 
 $("create").onclick = createLobby;
 $("quick-play").onclick = quickMatch;
+$("friend-play").onclick = friendMatch;
+$("white").onchange = syncRated;
+$("black").onchange = syncRated;
+syncRated();
 setInterval(() => {
   if (!document.hidden) load();
 }, 10000);

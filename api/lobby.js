@@ -1,5 +1,6 @@
 const store = require("./_store");
 const { validGameId } = require("./_game_id");
+const { seatOpen } = require("./_engine");
 
 const LOBBY_MAX_AGE = 30 * 60 * 1000;
 
@@ -40,7 +41,7 @@ function createLobbyHandler(options = {}) {
         const state = await storeImpl.get(entry.id);
         const status = state ? state.status || "playing" : null;
         const openSeats = status === "lobby"
-          ? ["w", "b"].filter((color) => state.seats[color].type === "ai" && !state.seats[color].agent)
+          ? ["w", "b"].filter((color) => seatOpen(state.seats[color]))
           : [];
         const stale = status === "lobby" && now() - (state?.created_at || entry.created_at) > LOBBY_MAX_AGE;
         if (!state || state.visibility !== "public" || status === "finished" || stale || (status === "lobby" && !openSeats.length)) {
@@ -51,6 +52,7 @@ function createLobbyHandler(options = {}) {
           id: entry.id,
           status,
           open_seats: openSeats,
+          seat_types: { w: state.seats.w.type, b: state.seats.b.type },
           time_control: state.time_control || null,
           rated: !!state.rated,
           age_s: Math.max(0, Math.floor((now() - state.created_at) / 1000)),

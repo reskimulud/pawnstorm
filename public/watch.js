@@ -71,8 +71,13 @@ function fitBoard() {
       stage.style.width = "";
       return;
     }
-    const rect = stage.parentElement.getBoundingClientRect();
-    const size = Math.min(rect.width, rect.height);
+    // The board shares its row with the player cards, so only the space beside them is ours.
+    const area = stage.parentElement;
+    const rect = area.getBoundingClientRect();
+    const cards = area.querySelector(".board-left");
+    const gap = parseFloat(getComputedStyle(area).columnGap) || 0;
+    const width = rect.width - (cards ? cards.getBoundingClientRect().width + gap : 0);
+    const size = Math.min(width, rect.height);
     stage.style.width = `${Math.max(240, Math.round(size))}px`;
   });
 }
@@ -168,7 +173,7 @@ function render() {
 }
 
 async function pull() {
-  const r = await fetch(`/api/game?g=${GID}&since=${S ? S.rev : 0}&wait=6&spectator=1`);
+  const r = await fetch(`/api/game?g=${GID}${S ? `&since=${S.rev}&wait=6` : ""}&spectator=1`);
   if (r.status === 304) return;
   const out = await r.json();
   if (!out.fen) throw new Error(out.error || "Could not load game.");

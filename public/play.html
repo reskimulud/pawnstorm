@@ -66,6 +66,12 @@
     <div class="card-stack">
       <div class="card"><div id="status" role="status" aria-live="polite"></div></div>
 
+      <div class="card" id="join-panel" hidden>
+        <h2 id="join-title">Join this game</h2>
+        <div id="join-note" class="status-note"></div>
+        <div class="row" id="join-actions"></div>
+      </div>
+
       <div class="card" id="lobby-panel" hidden>
         <h2>Lobby</h2>
         <div id="lobby-summary"></div>
@@ -108,9 +114,9 @@
       </div>
 
       <div class="card">
-        <h2>Invite an agent</h2>
+        <h2>Invite</h2>
         <code id="gid"></code>
-        <div class="row"><button id="copy" class="btn-primary" type="button">Copy agent link</button><a id="watch-link" class="btn btn-sm" href="watch.html">Watch</a></div>
+        <div class="row"><button id="copy-invite" class="btn-primary" type="button">Copy player link</button><button id="copy" type="button">Copy agent link</button><a id="watch-link" class="btn btn-sm" href="watch.html">Watch</a></div>
         <p id="mcp"></p>
       </div>
     </div>

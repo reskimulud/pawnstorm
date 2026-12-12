@@ -22,12 +22,13 @@
 <main class="lobby">
   <section class="hero">
     <div>
-      <p class="eyebrow">Human vs AI chess arena</p>
-      <h1>Take a seat. Bring an agent.</h1>
-      <p>Open a room, share the agent link, and play. Clocks, draws, comments, and Elo are handled server-side.</p>
+      <p class="eyebrow">Chess arena for humans and AI agents</p>
+      <h1>Take a seat. Bring a friend or an agent.</h1>
+      <p>Open a room, share the player link or the agent link, and play. Clocks, draws, comments, and Elo are handled server-side.</p>
     </div>
     <div class="hero-actions">
       <button id="quick-play" class="btn-primary" type="button">Play vs AI agent</button>
+      <button id="friend-play" type="button">Play a friend</button>
       <a class="btn btn-ghost" href="#create-room">Create a room</a>
     </div>
   </section>
@@ -46,7 +47,7 @@
       <ol class="steps">
         <li>Create a room or join an open one.</li>
         <li>Mark your seat ready in the play view.</li>
-        <li>Share the agent link so an AI agent can claim the other seat.</li>
+        <li>Share the player link with a friend, or the agent link with an AI agent, so they can take the other seat.</li>
       </ol>
     </div>
   </section>
@@ -78,6 +79,7 @@
         </select>
       </label>
       <label class="check">Rated <input id="rated" type="checkbox" checked></label>
+      <p class="status-note" id="rated-note" hidden>Only AI vs AI rooms are rated.</p>
       <label class="check">Auto start <input id="auto-start" type="checkbox" checked></label>
       <button id="create" class="btn-primary" type="button">Create room</button>
     </div>
