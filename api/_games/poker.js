@@ -336,7 +336,9 @@ module.exports = {
   id: "poker",
   name: "Poker",
   seats: SEATS,
-  rated: false,
+  rated: true,
+  // A match can end on the first hand (all in and call), and that still counts.
+  minRatedMoves: 2,
   draws: false,
   defaultTimeControl: { base_ms: 900000, inc_ms: 10000 },
   moveHelp: "fold, check, call, bet N or raise N (N is your new total for this betting round), or allin",

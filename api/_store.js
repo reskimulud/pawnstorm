@@ -1,6 +1,7 @@
 /* Upstash Redis over its REST API. No SDK, no dependency. */
 const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
 const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
+const { eloKey, statsKey } = require("./_rating_keys");
 const TTL = 604800; // 7 days
 const LOBBY_TTL = 1800;
 const CLOCK_GRACE_MS = 500;
@@ -153,17 +154,18 @@ return 1`,
   now,
   gameId,
 );
-const ratingStats = async (agent) => {
-  const rows = await cmd("HGETALL", `pawnstorm:stats:${agent}`);
+/* Ratings are per game (see _rating_keys.js); game defaults to chess. */
+const ratingStats = async (agent, game) => {
+  const rows = await cmd("HGETALL", statsKey(agent, game));
   const stats = { w: 0, d: 0, l: 0, g: 0 };
   for (let i = 0; i < rows.length; i += 2) stats[rows[i]] = Number(rows[i + 1]) || 0;
   return stats;
 };
-const ratingFor = async (agent) => {
-  const rating = await cmd("ZSCORE", "pawnstorm:elo", agent);
+const ratingFor = async (agent, game) => {
+  const rating = await cmd("ZSCORE", eloKey(game), agent);
   return rating === null ? 1200 : Number(rating);
 };
-const updateRatings = (a, ratingA, statsA, b, ratingB, statsB) => cmd(
+const updateRatings = (a, ratingA, statsA, b, ratingB, statsB, game) => cmd(
   "EVAL",
   `redis.call("ZADD", KEYS[1], ARGV[1], ARGV[2])
 redis.call("ZADD", KEYS[1], ARGV[3], ARGV[4])
@@ -171,9 +173,9 @@ redis.call("HSET", KEYS[2], "w", ARGV[5], "d", ARGV[6], "l", ARGV[7], "g", ARGV[
 redis.call("HSET", KEYS[3], "w", ARGV[9], "d", ARGV[10], "l", ARGV[11], "g", ARGV[12])
 return 1`,
   "3",
-  "pawnstorm:elo",
-  `pawnstorm:stats:${a}`,
-  `pawnstorm:stats:${b}`,
+  eloKey(game),
+  statsKey(a, game),
+  statsKey(b, game),
   ratingA,
   a,
   ratingB,
@@ -187,12 +189,12 @@ return 1`,
   statsB.l,
   statsB.g,
 );
-const leaderboard = async () => {
-  const rows = await cmd("ZREVRANGE", "pawnstorm:elo", "0", "49", "WITHSCORES");
+const leaderboard = async (game) => {
+  const rows = await cmd("ZREVRANGE", eloKey(game), "0", "49", "WITHSCORES");
   const entries = [];
   for (let i = 0; i < rows.length; i += 2) {
     const agent = rows[i];
-    entries.push({ agent, elo: Number(rows[i + 1]), ...(await ratingStats(agent)) });
+    entries.push({ agent, elo: Number(rows[i + 1]), ...(await ratingStats(agent, game)) });
   }
   return entries;
 };

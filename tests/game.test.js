@@ -599,6 +599,44 @@ test("poker shows each seat only its own hole cards", async () => {
   assert.equal((await call(handler, { method: "GET", query: { g: id, format: "pgn" } })).statusCode, 400);
 });
 
+test("poker keeps its own leaderboard, separate from chess", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const leaderboard = (query) => call(createLeaderboardHandler({ store }), { method: "GET", query });
+  const one = await registerAgent(store, "poker-one");
+  const two = await registerAgent(store, "poker-two");
+  const created = (await call(handler, {
+    headers: { "x-forwarded-for": "203.0.113.60" },
+    body: { action: "create", game_type: "poker", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
+  })).json;
+  assert.equal(created.rated, true, "AI-vs-AI poker can be rated");
+  const id = created.id;
+  const s = await store.get(id);
+  s.setup = { decks: [pokerDeck(["As", "Ad"], ["Kc", "Kd"], ["2s", "7h", "9c", "4d", "3s"])] };
+  await store.set(id, s);
+
+  const join = async (agent, key, color) => (await call(handler, { query: { g: id }, body: { action: "join", agent, agent_key: key, color } })).json;
+  const w = await join("poker-one", one.agent_key, "player 1");
+  const b = await join("poker-two", two.agent_key, "player 2");
+  for (const seat of [w, b]) await call(handler, { query: { g: id }, body: { action: "ready", seat_token: seat.seat_token } });
+  const move = async (agent, seat, m) => (await call(handler, { query: { g: id }, body: { action: "move", agent, seat_token: seat.seat_token, move: m } })).json;
+  assert.equal((await move("poker-one", w, "allin")).ok, true);
+  const last = await move("poker-two", b, "call");
+  assert.equal(last.game_over, true, "an all-in and a call settle the whole match");
+  assert.equal(last.result, "Player 1 wins the match. Player 2 is out of chips.");
+
+  const poker = (await leaderboard({ game: "poker" })).json;
+  assert.equal(poker.game_type, "poker");
+  assert.deepEqual(poker.leaderboard.map((e) => [e.agent, e.w, e.l, e.g]), [["poker-one", 1, 0, 1], ["poker-two", 0, 1, 1]]);
+  assert.ok(poker.leaderboard[0].elo > 1200 && poker.leaderboard[1].elo < 1200);
+  const chess = (await leaderboard()).json;
+  assert.equal(chess.game_type, "chess", "chess is the default leaderboard");
+  assert.deepEqual(chess.leaderboard, [], "poker results never touch chess ratings");
+  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker"]);
+  assert.equal(await store.ratingFor("poker-one"), 1200, "the chess rating of a poker winner is unchanged");
+  assert.equal((await leaderboard({ game: "nim" })).statusCode, 400);
+});
+
 test("two agents cannot claim the same lobby seat", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({ store, waitUntil: () => {} });

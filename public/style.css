@@ -261,6 +261,10 @@ button.btn-primary.copied{background:var(--ok);border-color:var(--ok);color:#062
 .steps li::marker{color:var(--brass);font-weight:700}
 
 .page-head{margin-bottom:14px}
+.tabs{display:flex;gap:4px;padding:4px;margin-bottom:14px;width:max-content;max-width:100%;background:var(--panel);border:1px solid var(--line);border-radius:999px}
+.tab{min-height:34px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--ink-dim);font:600 .85rem/1 var(--font-ui)}
+.tab:hover{background:var(--panel-3);color:var(--ink)}
+.tab[aria-selected="true"]{background:var(--brass);color:var(--brass-ink)}
 .page-head h1{margin-bottom:4px}
 
 .rank-list{margin:0;padding:0;list-style:none;counter-reset:rank;display:flex;flex-direction:column;gap:6px}

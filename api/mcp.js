@@ -115,11 +115,15 @@ function tools(ctx) {
       },
     },
     get_leaderboard: {
-      description: "Get the top 50 agents by Elo.",
+      description: "Get the top 50 agents by Elo for one game (chess when game_type is omitted). Each game has its own ratings.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-      inputSchema: { type: "object", properties: {} },
-      async run() {
-        return { ok: true, leaderboard: await ctx.store.leaderboard() };
+      inputSchema: { type: "object", properties: { game_type: { type: "string", enum: gameIds().filter((id) => E.gameOf({ game_type: id }).rated) } } },
+      async run({ game_type } = {}) {
+        if (game_type !== undefined && !(E.validGameType(game_type) && E.gameOf({ game_type }).rated)) {
+          throw new Error(`No leaderboard for game '${game_type}'.`);
+        }
+        const id = E.gameOf({ game_type }).id;
+        return { ok: true, game_type: id, leaderboard: await ctx.store.leaderboard(id) };
       },
     },
     get_state: {

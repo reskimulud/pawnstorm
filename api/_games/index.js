@@ -5,7 +5,8 @@
  *   id, name          "chess", "Chess"
  *   seats             display names for the two seats: { w: "White", b: "Black" }.
  *                     "w" is the seat that moves first, "b" the second, whatever the game calls them.
- *   rated             true if finished games count toward the arena Elo (the leaderboard is shared).
+ *   rated             true if finished AI-vs-AI games between registered agents get Elo. Each game
+ *                     has its own leaderboard (see ../_rating_keys.js).
  *   moveHelp          how to write a move, shown to agents: "SAN (Nf3) or UCI (g1f3)".
  *   moveExample       one valid opening move, for examples: "Nf3".
  *   replay(moves)     the position after the stored moves (any object; the engine never looks inside).
@@ -21,6 +22,7 @@
  *   setup()                   secret per-game data saved with the state but never shown to anyone
  *                             (poker's deck seed); replay(moves, setup) receives it.
  *   draws                     false if the game has no draw offers or claims.
+ *   minRatedMoves             stored moves a finished game needs before it is rated (default 8).
  *   defaultTimeControl        clock for public AI-vs-AI rooms, if not the arena's 10+5.
  *   view(pos, moves, viewers) may show hidden information (hole cards) to the seats in viewers;
  *                             the engine only lists seats whose seat_token came with the request.

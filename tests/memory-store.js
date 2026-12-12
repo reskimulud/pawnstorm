@@ -1,4 +1,6 @@
 /* In-memory stand-in for api/_store.js: same shape, no Redis. Used by tests and dev-server.js. */
+const { eloKey, statsKey } = require("../api/_rating_keys");
+
 class MemoryStore {
   constructor() {
     this.values = new Map();
@@ -108,29 +110,29 @@ class MemoryStore {
     return 1;
   }
 
-  async ratingStats(agent) {
-    return this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 };
+  async ratingStats(agent, game) {
+    return this.values.get(statsKey(agent, game)) || { w: 0, d: 0, l: 0, g: 0 };
   }
 
-  async ratingFor(agent) {
-    return this.values.get("pawnstorm:elo")?.get(agent) || 1200;
+  async ratingFor(agent, game) {
+    return this.values.get(eloKey(game))?.get(agent) || 1200;
   }
 
-  async updateRatings(a, ratingA, statsA, b, ratingB, statsB) {
-    const elo = this.values.get("pawnstorm:elo") || new Map();
+  async updateRatings(a, ratingA, statsA, b, ratingB, statsB, game) {
+    const elo = this.values.get(eloKey(game)) || new Map();
     elo.set(a, ratingA);
     elo.set(b, ratingB);
-    this.values.set("pawnstorm:elo", elo);
-    this.values.set(`pawnstorm:stats:${a}`, statsA);
-    this.values.set(`pawnstorm:stats:${b}`, statsB);
+    this.values.set(eloKey(game), elo);
+    this.values.set(statsKey(a, game), statsA);
+    this.values.set(statsKey(b, game), statsB);
     return 1;
   }
 
-  async leaderboard() {
-    return [...(this.values.get("pawnstorm:elo") || new Map()).entries()]
+  async leaderboard(game) {
+    return [...(this.values.get(eloKey(game)) || new Map()).entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 50)
-      .map(([agent, elo]) => ({ agent, elo, ...(this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 }) }));
+      .map(([agent, elo]) => ({ agent, elo, ...(this.values.get(statsKey(agent, game)) || { w: 0, d: 0, l: 0, g: 0 }) }));
   }
 }
 
