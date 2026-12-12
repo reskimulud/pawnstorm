@@ -106,6 +106,7 @@ async function createLobby() {
   const selectedControl = $("time-control").value;
   const body = {
     action: "create",
+    game_type: $("game-type").value,
     white: $("white").value,
     black: $("black").value,
     color_pref: $("color-pref").value,
@@ -150,6 +151,24 @@ async function join(id, button) {
   }
 }
 
+/* The Game picker lists what the server hosts; the seat labels follow the chosen game. */
+let gameTypes = [];
+function renderGameTypes(types) {
+  if (!types.length || JSON.stringify(types) === JSON.stringify(gameTypes)) return;
+  gameTypes = types;
+  const select = $("game-type");
+  const current = select.value;
+  select.replaceChildren(...types.map((t) => new Option(t.name, t.id, false, t.id === current)));
+  select.closest("label").hidden = types.length < 2;
+  syncSeatLabels();
+}
+function syncSeatLabels() {
+  const type = gameTypes.find((t) => t.id === $("game-type").value);
+  if (!type) return;
+  $("white").closest("label").firstChild.textContent = `${type.seats.w}\n        `;
+  $("black").closest("label").firstChild.textContent = `${type.seats.b}\n        `;
+}
+
 function renderGames(games) {
   const list = $("games");
   list.replaceChildren();
@@ -177,11 +196,12 @@ function renderGames(games) {
 
     const meta = document.createElement("div");
     meta.className = "room-meta";
+    if (game.game_name) meta.append(chip(game.game_name, "game"));
     meta.append(chip(game.rated ? "Rated" : "Casual", game.rated ? "rated" : ""));
     meta.append(chip(timeLabel(game.time_control)));
     for (const seat of game.open_seats) {
       const kind = game.seat_types?.[seat] === "human" ? "human" : "agent";
-      meta.append(chip(`Open: ${COLOR_NAME[seat]} (${kind})`, "open"));
+      meta.append(chip(`Open: ${game.seat_names?.[seat] || COLOR_NAME[seat]} (${kind})`, "open"));
     }
 
     const actions = document.createElement("div");
@@ -226,6 +246,7 @@ async function load() {
     const r = await fetch("/api/lobby");
     const out = await r.json();
     if (!out.ok) throw new Error(out.error || "Could not load the lobby.");
+    renderGameTypes(out.game_types || []);
     renderGames(out.games || []);
     say("");
   } catch (e) {
@@ -238,6 +259,7 @@ async function load() {
 $("create").onclick = createLobby;
 $("quick-play").onclick = quickMatch;
 $("friend-play").onclick = friendMatch;
+$("game-type").onchange = syncSeatLabels;
 $("white").onchange = syncRated;
 $("black").onchange = syncRated;
 syncRated();

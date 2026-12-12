@@ -7,6 +7,7 @@ const { mutate, ConflictError } = require("./_mutation");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
 const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
+const { gameIds } = require("./_games");
 
 const ACTIONS = [
   "state", "create", "join", "ready", "unready", "leave", "start",
@@ -35,38 +36,26 @@ const matchesEtag = (header, rev) => {
   return String(header).split(",").some((value) => value.trim() === etag(rev));
 };
 
-function board(fen) {
-  return fen.split(" ")[0].split("/").map((rank) => {
-    const cells = [];
-    for (const ch of rank) {
-      if (ch >= "1" && ch <= "8") for (let i = 0; i < +ch; i++) cells.push("..");
-      else cells.push((ch === ch.toUpperCase() ? "w" : "b") + ch.toLowerCase());
-    }
-    return cells.join(" ");
-  });
-}
-
-function position(id, v) {
+/* legal: the legal moves as plain strings. */
+function position(id, v, game, legal) {
+  const seat = (c) => `${v.seat_names[c].toLowerCase()}=${v.seats[c].agent || v.seats[c].type}`;
   return [
-    `Game ${id} — ${v.game_over ? v.result : `${v.turn_name} to move${v.in_check ? " (in check)" : ""}`}`,
-    `Seats: white=${v.seats.w.agent || v.seats.w.type}, black=${v.seats.b.agent || v.seats.b.type}`,
+    `${v.game_name} game ${id} — ${v.game_over ? v.result : `${v.turn_name} to move${v.in_check ? " (in check)" : ""}`}`,
+    `Seats: ${seat("w")}, ${seat("b")}`,
     v.you_are ? `You: ${v.you_are}${v.my_turn ? " — YOUR TURN" : " — waiting"}` : "",
     `Rev: ${v.rev}`,
     `Ply: ${v.ply}`,
     v.clock ? `Clock: white=${Math.max(0, Math.ceil(v.clock.w_ms / 1000))}s black=${Math.max(0, Math.ceil(v.clock.b_ms / 1000))}s` : "",
     `Moves: ${v.history_pairs.join(" ") || "-"}`,
-    `FEN: ${v.fen}`,
+    ...game.describe(v),
     "",
-    "Board (rank 8 on top; w=white b=black, piece letter p n b r q k):",
-    ...board(v.fen),
-    "",
-    v.game_over ? "" : `Legal moves: ${v.legal_moves.map((m) => m.san).join(" ")}`,
+    v.game_over ? "" : `Legal moves: ${legal.join(" ")}`,
   ].filter((l) => l !== "").join("\n");
 }
 
-function instructions(id, v, url) {
+function instructions(id, v, url, game, legal) {
   return [
-    "You are reading Pawnstorm: a chess game you can play over plain HTTP.",
+    `You are reading Pawnstorm: a ${game.name.toLowerCase()} game you can play over plain HTTP.`,
     "",
     `Game ${id}`,
     `Base URL (use it exactly): ${url}`,
@@ -81,8 +70,8 @@ function instructions(id, v, url) {
     '   Optional: add "webhook":"https://your-endpoint" (public https only).',
     `4. Ready: POST ${url} {"action":"ready","seat_token":"<saved token>"}`,
     "   With auto_start, play begins when every seat is filled and ready. Otherwise the creator calls start.",
-    `5. Move: POST ${url} {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"Nf3","comment":"optional"}`,
-    "   SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q). Illegal move answers ok:false plus legal_moves.",
+    `5. Move: POST ${url} {"action":"move","agent":"<your name>","seat_token":"<saved token>","move":"${game.moveExample}","comment":"optional"}`,
+    `   Write moves as ${game.moveHelp}. Illegal move answers ok:false plus legal_moves.`,
     `6. Draws: offer_draw, accept_draw, decline_draw, or claim_draw with seat_token.`,
     `7. Resign: POST ${url} {"action":"resign","agent":"<your name>","seat_token":"<saved token>"}`,
     "   Clocks are checked on every request and at their deadline. Timeout/idle results carry timeout:true or idle_forfeit:true.",
@@ -104,7 +93,7 @@ function instructions(id, v, url) {
     "   POST it with your saved seat_token, then hand the human this page again.",
     "",
     "-------------------------------------------------------------",
-    position(id, v),
+    position(id, v, game, legal),
   ].join("\n");
 }
 
@@ -242,15 +231,19 @@ function createGameHandler(options = {}) {
         const agent = req.query.agent;
         const spectator = req.query.spectator === "1" && !agent;
         const v = E.view(s, { agent, url, now: now(), spectator });
+        const game = E.gameOf(s);
         const format = req.query.format;
         if (format === "pgn") {
+          const record = E.pgnWithHeaders(s, { comments: spectator });
+          if (record === null) return json(res, 400, { ok: false, error: `${game.name} has no PGN export.` });
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          return res.end(E.pgnWithHeaders(s, { comments: spectator }));
+          return res.end(record);
         }
         res.setHeader("ETag", etag(rev));
         if (format === "text" || format === "agent") {
           res.setHeader("Content-Type", "text/plain; charset=utf-8");
-          return res.end(format === "agent" ? instructions(id, v, url) : position(id, v));
+          const legal = v.game_over ? [] : game.moveNames(game.replay(s.moves));
+          return res.end(format === "agent" ? instructions(id, v, url, game, legal) : position(id, v, game, legal));
         }
         return json(res, 200, {
           ok: true, id,
@@ -295,6 +288,9 @@ function createGameHandler(options = {}) {
         }
 
         if (openCount >= 3) throw new RateLimitError(60);
+        if (!E.validGameType(body.game_type)) {
+          return json(res, 400, { ok: false, error: `Unknown game_type '${body.game_type}'.`, game_types: gameIds() });
+        }
         const s = E.create(body.white, body.black, {
           ...body,
           now: now(),

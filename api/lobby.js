@@ -1,6 +1,7 @@
 const store = require("./_store");
 const { validGameId } = require("./_game_id");
-const { seatOpen } = require("./_engine");
+const { seatOpen, gameOf } = require("./_engine");
+const { gameIds, getGame } = require("./_games");
 
 const LOBBY_MAX_AGE = 30 * 60 * 1000;
 
@@ -48,8 +49,12 @@ function createLobbyHandler(options = {}) {
           await storeImpl.lobbyRemove(entry.id, state?.owner_key || "");
           continue;
         }
+        const game = gameOf(state);
         games.push({
           id: entry.id,
+          game_type: game.id,
+          game_name: game.name,
+          seat_names: { ...game.seats },
           status,
           open_seats: openSeats,
           seat_types: { w: state.seats.w.type, b: state.seats.b.type },
@@ -58,7 +63,8 @@ function createLobbyHandler(options = {}) {
           age_s: Math.max(0, Math.floor((now() - state.created_at) / 1000)),
         });
       }
-      return json(res, 200, { ok: true, games: games.slice(0, 50) });
+      const game_types = gameIds().map((id) => ({ id, name: getGame(id).name, seats: { ...getGame(id).seats } }));
+      return json(res, 200, { ok: true, game_types, games: games.slice(0, 50) });
     } catch (e) {
       console.error(e);
       return json(res, 500, { ok: false, error: "storage error" });

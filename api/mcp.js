@@ -8,6 +8,7 @@ const { notifyTurn } = require("./game");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
 const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
+const { gameIds } = require("./_games");
 
 const MAX_BODY = 8192;
 
@@ -52,6 +53,7 @@ function tools(ctx) {
       inputSchema: {
         type: "object",
         properties: {
+          game_type: { type: "string", enum: gameIds(), description: "Which game to play. Defaults to chess." },
           white: seat,
           black: seat,
           color_pref: { type: "string", enum: ["white", "black", "random"] },
@@ -61,7 +63,8 @@ function tools(ctx) {
           auto_start: { type: "boolean" },
         },
       },
-      async run({ white, black, color_pref, visibility, rated, time_control, auto_start }) {
+      async run({ game_type, white, black, color_pref, visibility, rated, time_control, auto_start }) {
+        if (!E.validGameType(game_type)) throw new Error(`Unknown game_type '${game_type}'. Available: ${gameIds().join(", ")}.`);
         await checkRateLimit(ctx.store, { ip: ctx.ip, scope: "create", limit: 10, windowSeconds: 60 });
         const key = ownerKey(ctx.ip);
         const owned = await ctx.store.lobbyOwned(key);
@@ -73,7 +76,7 @@ function tools(ctx) {
         }
         if (openCount >= 3) throw new RateLimitError(60);
         const s = E.create(white, black, {
-          color_pref, visibility, rated, time_control, auto_start,
+          game_type, color_pref, visibility, rated, time_control, auto_start,
           now: Date.now(),
           owner_key: key,
         });
@@ -105,7 +108,7 @@ function tools(ctx) {
             continue;
           }
           const openSeats = ["w", "b"].filter((c) => s.seats[c].type === "ai" && !s.seats[c].agent);
-          if (openSeats.length) games.push({ id: entry.id, open_seats: openSeats, time_control: s.time_control || null, rated: !!s.rated });
+          if (openSeats.length) games.push({ id: entry.id, game_type: E.gameOf(s).id, open_seats: openSeats, time_control: s.time_control || null, rated: !!s.rated });
         }
         return { ok: true, games: games.slice(0, 50) };
       },
@@ -119,7 +122,7 @@ function tools(ctx) {
       },
     },
     get_state: {
-      description: "Board (FEN), PGN, turn, history, seats, revision, result, legal moves and the next call to make.",
+      description: "Board (FEN for chess), game_type, turn, history, seats, revision, result, legal moves and the next call to make.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: { game, agent }, required: ["game"] },
       async run({ game, agent }) {
@@ -147,7 +150,9 @@ function tools(ctx) {
       },
       async run({ game, spectator }) {
         const s = await load(ctx.store, game);
-        return { ok: true, pgn: E.pgnWithHeaders(s, { comments: spectator === true }) };
+        const pgn = E.pgnWithHeaders(s, { comments: spectator === true });
+        if (pgn === null) return { ok: false, error: `${E.gameOf(s).name} has no PGN export.` };
+        return { ok: true, pgn };
       },
     },
     join_game: {
