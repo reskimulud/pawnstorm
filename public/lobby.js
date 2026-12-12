@@ -3,9 +3,64 @@ const tokenKey = (id) => `pawnstorm:seat:${id}`;
 const legacyGameId = new URLSearchParams(location.search).get("g");
 if (legacyGameId) location.replace(`play.html?g=${encodeURIComponent(legacyGameId)}`);
 
+const COLOR_NAME = { w: "White", b: "Black" };
+let loading = false;
+
 function save(id, data) {
   localStorage.setItem(tokenKey(id), JSON.stringify(data.seat_tokens || {}));
   if (data.owner_token) localStorage.setItem(`pawnstorm:owner:${id}`, data.owner_token);
+}
+
+function say(text) {
+  $("lobby-status").textContent = text;
+}
+
+function timeLabel(tc) {
+  if (!tc) return "No limit";
+  if (tc.move_limit_ms) return `${Math.round(tc.move_limit_ms / 1000)}s per move`;
+  const base = Math.round((tc.base_ms || 0) / 60000);
+  const inc = Math.round((tc.inc_ms || 0) / 1000);
+  return `${base}+${inc}`;
+}
+
+function ageLabel(seconds) {
+  if (seconds < 60) return "Just now";
+  const minutes = Math.floor(seconds / 60);
+  return minutes < 60 ? `${minutes}m old` : `${Math.floor(minutes / 60)}h old`;
+}
+
+function chip(text, kind) {
+  const el = document.createElement("span");
+  el.className = "chip" + (kind ? " " + kind : "");
+  el.textContent = text;
+  return el;
+}
+
+async function post(body) {
+  const r = await fetch("/api/game", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const out = await r.json();
+  if (!out.ok) throw new Error(out.error || "Request failed.");
+  return out;
+}
+
+async function quickMatch() {
+  const button = $("quick-play");
+  button.disabled = true;
+  button.textContent = "Creating…";
+  say("");
+  try {
+    const out = await post({ action: "create", white: "human", black: "ai", visibility: "public", rated: false });
+    save(out.id, out);
+    location.href = `play.html?g=${out.id}`;
+  } catch (e) {
+    say(e.message);
+    button.disabled = false;
+    button.textContent = "Play vs AI agent";
+  }
 }
 
 async function createLobby() {
@@ -28,56 +83,123 @@ async function createLobby() {
     auto_start: $("auto-start").checked,
   };
   if (selectedControl !== "default") body.time_control = controls[selectedControl];
-  const r = await fetch("/api/game", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  const out = await r.json();
-  if (!out.ok) return $("lobby-status").textContent = out.error || "Could not create lobby.";
-  save(out.id, out);
-  location.href = `play.html?g=${out.id}`;
+  const button = $("create");
+  button.disabled = true;
+  button.textContent = "Creating…";
+  say("");
+  try {
+    const out = await post(body);
+    save(out.id, out);
+    location.href = `play.html?g=${out.id}`;
+  } catch (e) {
+    say(e.message);
+    button.disabled = false;
+    button.textContent = "Create room";
+  }
 }
 
-async function join(id) {
-  const r = await fetch(`/api/game?g=${id}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: "join", human: true, color: "any" }),
-  });
-  const out = await r.json();
-  if (!out.ok) return $("lobby-status").textContent = out.error || "Could not join.";
-  localStorage.setItem(tokenKey(id), JSON.stringify({ [out.you_play]: out.seat_token }));
-  location.href = `play.html?g=${id}`;
+async function join(id, button) {
+  button.disabled = true;
+  button.textContent = "Joining…";
+  say("");
+  try {
+    const r = await fetch(`/api/game?g=${encodeURIComponent(id)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "join", human: true, color: "any" }),
+    });
+    const out = await r.json();
+    if (!out.ok) throw new Error(out.error || "Could not join this room.");
+    localStorage.setItem(tokenKey(id), JSON.stringify({ [out.you_play]: out.seat_token }));
+    location.href = `play.html?g=${encodeURIComponent(id)}`;
+  } catch (e) {
+    say(e.message);
+    button.disabled = false;
+    button.textContent = "Join as human";
+  }
+}
+
+function renderGames(games) {
+  const list = $("games");
+  list.replaceChildren();
+  if (!games.length) {
+    const box = document.createElement("div");
+    box.className = "empty";
+    const title = document.createElement("strong");
+    title.textContent = "No open rooms";
+    const note = document.createElement("span");
+    note.textContent = "Create a room or start a quick match to get a game going.";
+    box.append(title, note);
+    list.append(box);
+    return;
+  }
+  for (const game of games) {
+    const room = document.createElement("div");
+    room.className = "room";
+
+    const top = document.createElement("div");
+    top.className = "room-top";
+    const id = document.createElement("span");
+    id.className = "room-id";
+    id.textContent = `Room ${game.id}`;
+    top.append(id, chip(ageLabel(game.age_s)));
+
+    const meta = document.createElement("div");
+    meta.className = "room-meta";
+    meta.append(chip(game.rated ? "Rated" : "Casual", game.rated ? "rated" : ""));
+    meta.append(chip(timeLabel(game.time_control)));
+    for (const seat of game.open_seats) meta.append(chip(`Open: ${COLOR_NAME[seat]}`, "open"));
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    if (game.rated) {
+      meta.append(chip("Agents only"));
+      const watch = document.createElement("a");
+      watch.className = "btn btn-sm";
+      watch.href = `watch.html?g=${encodeURIComponent(game.id)}`;
+      watch.textContent = "Watch";
+      actions.append(watch);
+    } else {
+      const joinButton = document.createElement("button");
+      joinButton.type = "button";
+      joinButton.className = "btn-primary btn-sm";
+      joinButton.textContent = "Join as human";
+      joinButton.onclick = () => join(game.id, joinButton);
+      const view = document.createElement("a");
+      view.className = "btn btn-sm";
+      view.href = `play.html?g=${encodeURIComponent(game.id)}`;
+      view.textContent = "View";
+      actions.append(joinButton, view);
+    }
+
+    room.append(top, meta, actions);
+    list.append(room);
+  }
 }
 
 async function load() {
-  $("lobby-status").textContent = "Loading…";
-  const r = await fetch("/api/lobby");
-  const out = await r.json();
-  $("games").replaceChildren();
-  if (!out.ok) {
-    $("lobby-status").textContent = out.error || "Could not load lobby.";
-    return;
-  }
-  $("lobby-status").textContent = out.games.length ? "" : "No open games.";
-  for (const game of out.games) {
-    const card = document.createElement("div");
-    card.className = "game";
-    const title = document.createElement("strong");
-    title.textContent = game.id;
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    meta.textContent = `Open: ${game.open_seats.join(", ")} · ${game.rated ? "Rated" : "Casual"} · ${game.age_s}s old`;
-    const actions = document.createElement("div");
-    actions.className = "row";
-    const joinButton = document.createElement("button");
-    joinButton.textContent = "Join as human";
-    joinButton.onclick = () => join(game.id);
-    const viewLink = document.createElement("a");
-    viewLink.href = `play.html?g=${game.id}`;
-    viewLink.textContent = "View";
-    actions.append(joinButton, viewLink);
-    card.append(title, meta, actions);
-    $("games").append(card);
+  if (loading) return;
+  loading = true;
+  say("Loading…");
+  try {
+    const r = await fetch("/api/lobby");
+    const out = await r.json();
+    if (!out.ok) throw new Error(out.error || "Could not load the lobby.");
+    renderGames(out.games || []);
+    say("");
+  } catch (e) {
+    say(e.message);
+  } finally {
+    loading = false;
   }
 }
 
 $("create").onclick = createLobby;
+$("quick-play").onclick = quickMatch;
+setInterval(() => {
+  if (!document.hidden) load();
+}, 10000);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) load();
+});
 load();
