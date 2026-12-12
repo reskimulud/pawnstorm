@@ -88,10 +88,11 @@ aside{display:flex;flex-direction:column;gap:14px;min-width:0}
 #lobby-summary{color:var(--ink-dim);font-size:.88rem;margin-bottom:10px}
 
 .board-area{min-width:0}
-.board-stage{width:min(100%,640px);margin:0 auto;display:flex;flex-direction:column;gap:10px}
+.board-stage{width:min(100%,680px);margin:0 auto;display:flex;flex-direction:column;gap:8px}
 .player-block{display:flex;flex-direction:column;gap:6px;min-width:0}
 .player-block.top{flex-direction:column-reverse}
-.player-strip{display:flex;align-items:center;gap:10px;min-height:48px;padding:8px 12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-sm)}
+.player-strip{display:flex;align-items:center;gap:10px;min-height:44px;padding:6px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius-sm)}
+.player-strip>div{padding-left:6px}
 .side{width:13px;height:13px;border-radius:3px;border:1px solid var(--line-strong);flex:none}
 .side.w{background:var(--wp)}
 .side.b{background:var(--bp)}
@@ -126,7 +127,7 @@ aside{display:flex;flex-direction:column;gap:14px;min-width:0}
 .sq>span{position:relative;z-index:1;pointer-events:none}
 .w{color:var(--wp);text-shadow:0 0 1px #0d161e,0 1px 0 #0d161e,0 2px 4px rgba(0,0,0,.65)}
 .b{color:var(--bp);text-shadow:0 0 1px rgba(255,255,255,.55),0 2px 4px rgba(0,0,0,.35)}
-.board-actions{margin:14px auto 0;width:min(100%,640px);display:flex;gap:8px}
+.board-actions{margin:14px auto 0;width:min(100%,680px);display:flex;gap:8px}
 .board-actions button{flex:1}
 
 #clock-card{display:none}
@@ -175,11 +176,12 @@ aside{display:flex;flex-direction:column;gap:14px;min-width:0}
 
 @media(min-width:901px) and (min-height:560px){
   body.board-page{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
-  body.board-page .app-header{flex:none}
-  body.board-page main{flex:1 1 auto;min-height:0;overflow:hidden;align-items:stretch}
+  body.board-page .app-header{flex:none;padding-top:12px}
+  body.board-page main{flex:1 1 auto;min-height:0;overflow:hidden;align-items:stretch;padding-top:12px;padding-bottom:12px}
   body.board-page .board-area{display:flex;flex-direction:column;min-height:0}
-  body.board-page .board-stage{flex:1 1 auto;min-height:0;justify-content:center;width:min(100%,640px,calc(100dvh - 330px))}
+  body.board-page .board-stage{flex:1 1 auto;min-height:0;justify-content:center}
   body.board-page aside{min-height:0;max-height:100%;overflow:auto}
+  aside .board-actions{margin:0;width:100%}
 }
 
 @media(max-width:900px){

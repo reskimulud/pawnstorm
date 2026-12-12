@@ -150,6 +150,35 @@ function renderCaptured() {
   }
 }
 
+/* Fit the board to the space left in the viewport after the strips and gutters. */
+let fitPending = false;
+function fitBoard() {
+  if (fitPending) return;
+  fitPending = true;
+  requestAnimationFrame(() => {
+    fitPending = false;
+    const stage = document.querySelector(".board-stage");
+    const frame = stage && stage.querySelector(".board-frame");
+    if (!frame) return;
+    if (!window.matchMedia("(min-width:901px) and (min-height:560px)").matches) {
+      stage.style.width = "";
+      return;
+    }
+    const area = stage.parentElement;
+    const rect = area.getBoundingClientRect();
+    const main = area.closest("main");
+    const padBottom = parseFloat(getComputedStyle(main).paddingBottom) || 0;
+    const gap = parseFloat(getComputedStyle(stage).rowGap) || 0;
+    const reserved = [...stage.children]
+      .reduce((n, el) => n + (el === frame ? 0 : el.getBoundingClientRect().height), 0) +
+      gap * Math.max(0, stage.children.length - 1);
+    const available = rect.bottom - padBottom - rect.top - reserved;
+    const size = Math.min(rect.width, available, 680);
+    stage.style.width = `${Math.max(240, Math.round(size))}px`;
+  });
+}
+window.addEventListener("resize", fitBoard);
+
 function status() {
   if (!S) return "Connecting…";
   if (S.status === "lobby") return "Waiting in lobby.";
@@ -233,6 +262,7 @@ function render() {
   fillCoords("files-bottom", "abcdefgh");
   fillCoords("ranks-left", "87654321");
   fillCoords("ranks-right", "87654321");
+  fitBoard();
   $("lobby-panel").hidden = !S || S.status !== "lobby";
   if (S && S.status === "lobby") {
     $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");

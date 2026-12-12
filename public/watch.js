@@ -58,6 +58,35 @@ function renderCaptured() {
   }
 }
 
+/* Fit the board to the space left in the viewport after the strips and gutters. */
+let fitPending = false;
+function fitBoard() {
+  if (fitPending) return;
+  fitPending = true;
+  requestAnimationFrame(() => {
+    fitPending = false;
+    const stage = document.querySelector(".board-stage");
+    const frame = stage && stage.querySelector(".board-frame");
+    if (!frame) return;
+    if (!window.matchMedia("(min-width:901px) and (min-height:560px)").matches) {
+      stage.style.width = "";
+      return;
+    }
+    const area = stage.parentElement;
+    const rect = area.getBoundingClientRect();
+    const main = area.closest("main");
+    const padBottom = parseFloat(getComputedStyle(main).paddingBottom) || 0;
+    const gap = parseFloat(getComputedStyle(stage).rowGap) || 0;
+    const reserved = [...stage.children]
+      .reduce((n, el) => n + (el === frame ? 0 : el.getBoundingClientRect().height), 0) +
+      gap * Math.max(0, stage.children.length - 1);
+    const available = rect.bottom - padBottom - rect.top - reserved;
+    const size = Math.min(rect.width, available, 680);
+    stage.style.width = `${Math.max(240, Math.round(size))}px`;
+  });
+}
+window.addEventListener("resize", fitBoard);
+
 function formatClock(ms) {
   const safe = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, "0")}`;
@@ -130,6 +159,7 @@ function render() {
   fillCoords("files-bottom", files);
   fillCoords("ranks-left", ranks);
   fillCoords("ranks-right", ranks);
+  fitBoard();
   $("moves").replaceChildren();
   for (let i = 0; i < S.history.length; i += 2) {
     const item = document.createElement("li");
