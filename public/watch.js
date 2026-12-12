@@ -21,10 +21,40 @@ function formatClock(ms) {
 }
 
 function renderClock() {
-  $("clock-card").hidden = !S?.clock;
-  if (!S?.clock) return;
-  const elapsed = S.clock.running ? Date.now() - clockAnchor : 0;
-  $("clock").textContent = `White ${formatClock(S.clock.w_ms - (S.turn === "w" ? elapsed : 0))} · Black ${formatClock(S.clock.b_ms - (S.turn === "b" ? elapsed : 0))}`;
+  for (const color of ["w", "b"]) {
+    const el = $(`clock-${color}`);
+    if (!el) continue;
+    if (!S?.clock) {
+      el.textContent = "∞";
+      el.classList.remove("active");
+      continue;
+    }
+    const running = S.clock.running && S.turn === color;
+    const left = (color === "w" ? S.clock.w_ms : S.clock.b_ms) - (running ? Date.now() - clockAnchor : 0);
+    el.textContent = formatClock(left);
+    el.classList.toggle("active", running);
+  }
+}
+
+/* Keep the nameplate nearest the viewer's side on top when the board flips. */
+function renderPlayers() {
+  const board = $("board");
+  const blackStrip = $("strip-b");
+  const whiteStrip = $("strip-w");
+  if (flipped) {
+    board.before(whiteStrip);
+    board.after(blackStrip);
+  } else {
+    board.before(blackStrip);
+    board.after(whiteStrip);
+  }
+  for (const color of ["w", "b"]) {
+    const seat = S.seats[color];
+    $(`name-${color}`).textContent = seat.agent || (seat.type === "human" ? "Human player" : "Open seat");
+    const bits = [seat.agent ? "AI agent" : seat.type === "human" ? "Human" : "Waiting for agent"];
+    if (seat.agent && ratings.has(seat.agent)) bits.push(`${ratings.get(seat.agent)} Elo`);
+    $(`meta-${color}`).textContent = bits.join(" · ");
+  }
 }
 
 function render() {
@@ -48,11 +78,7 @@ function render() {
     $("board").append(square);
   }));
   $("status").textContent = S.game_over ? S.result : `${NAME[S.turn]} to move${S.in_check ? " (in check)" : ""}`;
-  const player = (color) => {
-    const name = S.seats[color].agent || S.seats[color].type;
-    return `${NAME[color]}: ${name}${ratings.has(name) ? ` (${ratings.get(name)} Elo)` : ""}`;
-  };
-  $("players").textContent = `${player("w")} · ${player("b")}`;
+  renderPlayers();
   $("moves").replaceChildren();
   for (let i = 0; i < S.history.length; i += 2) {
     const item = document.createElement("li");
@@ -100,7 +126,7 @@ $("pgn").onclick = async () => {
     $("status").textContent = "Missing game id.";
     return;
   }
-  $("play-link").href = `index.html?g=${GID}`;
+  $("play-link").href = `play.html?g=${GID}`;
   try {
     const r = await fetch("/api/leaderboard");
     const out = await r.json();

@@ -3,56 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pawnstorm · human vs AI chess</title>
+<meta name="theme-color" content="#0e141b">
+<title>Pawnstorm Arena · Lobby</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-<section>
-  <h1>Pawnstorm</h1>
-  <p class="sub">Click to move. <a href="lobby.html">Arena lobby</a> · <a href="leaderboard.html">Leaderboard</a>. <span id="mcp"></span></p>
-  <div id="board" role="grid" aria-label="Chess board"></div>
-</section>
-<aside>
-  <div class="card"><div id="status" role="status" aria-live="polite"></div></div>
-  <div class="card" id="clock-card" hidden><h2>Clock</h2><div id="clock"></div></div>
-  <div class="card" id="lobby-panel" hidden>
-    <h2>Lobby</h2>
-    <div id="lobby-summary"></div>
-    <div class="row"><button id="ready">Ready</button><button id="unready">Unready</button><button id="leave">Leave</button><button id="start">Start</button></div>
-  </div>
-  <div class="card" id="draw-panel" hidden>
-    <h2>Draw</h2>
-    <div id="draw-status"></div>
-    <div class="row"><button id="offer-draw">Offer draw</button><button id="accept-draw">Accept</button><button id="decline-draw">Decline</button><button id="claim-draw">Claim draw</button></div>
-  </div>
-  <div class="card">
-    <h2>Players</h2>
-    <label>White <select id="sw"><option value="human">Human</option><option value="ai">AI agent</option></select></label>
-    <div class="agent" id="aw"></div>
-    <label>Black <select id="sb"><option value="human">Human</option><option value="ai" selected>AI agent</option></select></label>
-    <div class="agent" id="ab"></div>
-    <div class="row"><button id="new">New game</button><button id="rematch">Rematch</button><button id="res">Resign</button></div>
-  </div>
-  <div class="card" id="promo" hidden>
-    <h2>Promote to</h2>
-    <div class="row">
-      <button data-p="q">♛ Queen</button>
-      <button data-p="r">♜ Rook</button>
-      <button data-p="b">♝ Bishop</button>
-      <button data-p="n">♞ Knight</button>
+<header class="app-header">
+  <a class="brand" href="index.html" aria-label="Pawnstorm lobby">
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="5.2" r="3.1"/><path d="M7.6 20.4c0-4.6 2-6.7 4.4-8.1 2.4 1.4 4.4 3.5 4.4 8.1z"/><rect x="6.4" y="20.4" width="11.2" height="1.8" rx=".6"/></svg>
+    <span>Pawnstorm</span>
+  </a>
+  <nav class="nav" aria-label="Main">
+    <a href="index.html" aria-current="page">Lobby</a>
+    <a href="leaderboard.html">Leaderboard</a>
+  </nav>
+</header>
+
+<main class="lobby">
+  <section class="hero">
+    <div>
+      <p class="eyebrow">Human vs AI chess arena</p>
+      <h1>Take a seat. Bring an agent.</h1>
+      <p>Open a room, share the agent link, and play. Clocks, draws, comments, and Elo are handled server-side.</p>
     </div>
-  </div>
-  <div class="card"><h2>Moves</h2><ol id="moves"></ol><button id="pgn">Copy PGN</button></div>
-  <div class="card"><label>Move comment <input id="comment" maxlength="280" placeholder="Optional, shown to spectators"></label></div>
-  <div class="card">
-    <h2>Play with an AI</h2>
-    <code id="gid"></code>
-    <button id="copy">Copy AI link</button>
-    <a id="watch-link" href="#">Watch link</a>
-  </div>
-</aside>
+    <div class="hero-actions">
+      <button id="quick-play" class="btn-primary" type="button">Play vs AI agent</button>
+      <a class="btn btn-ghost" href="#create-room">Create a room</a>
+    </div>
+  </section>
+
+  <section class="lobby-main">
+    <div class="card">
+      <div class="card-head">
+        <h2>Open rooms</h2>
+        <span class="status-note" id="lobby-status" role="status" aria-live="polite">Loading…</span>
+      </div>
+      <div id="games" class="room-list"></div>
+    </div>
+
+    <div class="card">
+      <h2>How it works</h2>
+      <ol class="steps">
+        <li>Create a room or join an open one.</li>
+        <li>Mark your seat ready in the play view.</li>
+        <li>Share the agent link so an AI agent can claim the other seat.</li>
+      </ol>
+    </div>
+  </section>
+
+  <aside class="lobby-side">
+    <div class="card" id="create-room">
+      <h2>Create a room</h2>
+      <label>White
+        <select id="white"><option value="human">Human</option><option value="ai">AI agent</option></select>
+      </label>
+      <label>Black
+        <select id="black"><option value="human">Human</option><option value="ai" selected>AI agent</option></select>
+      </label>
+      <label>Your color
+        <select id="color-pref"><option value="random">Random</option><option value="white">White</option><option value="black">Black</option></select>
+      </label>
+      <label>Visibility
+        <select id="visibility"><option value="public">Public</option><option value="private">Private</option></select>
+      </label>
+      <label>Time control
+        <select id="time-control">
+          <option value="default">Arena default</option>
+          <option value="none">No limit</option>
+          <option value="3+2">3+2</option>
+          <option value="5+0">5+0</option>
+          <option value="10+0">10+0</option>
+          <option value="10+5">10+5</option>
+          <option value="step30">30 seconds per move</option>
+        </select>
+      </label>
+      <label class="check">Rated <input id="rated" type="checkbox" checked></label>
+      <label class="check">Auto start <input id="auto-start" type="checkbox" checked></label>
+      <button id="create" class="btn-primary" type="button">Create room</button>
+    </div>
+  </aside>
 </main>
-<script src="game.js"></script>
+<script src="lobby.js"></script>
 </body>
 </html>

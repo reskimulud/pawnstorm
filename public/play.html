@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e141b">
+<title>Pawnstorm · Play</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="app-header">
+  <a class="brand" href="index.html" aria-label="Back to the Pawnstorm lobby">
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="5.2" r="3.1"/><path d="M7.6 20.4c0-4.6 2-6.7 4.4-8.1 2.4 1.4 4.4 3.5 4.4 8.1z"/><rect x="6.4" y="20.4" width="11.2" height="1.8" rx=".6"/></svg>
+    <span>Pawnstorm</span>
+  </a>
+  <nav class="nav" aria-label="Main">
+    <a href="index.html">Lobby</a>
+    <a href="leaderboard.html">Leaderboard</a>
+  </nav>
+</header>
+
+<main>
+  <section class="board-area">
+    <div class="board-stage">
+      <div class="player-strip" id="strip-b">
+        <span class="side b" aria-hidden="true"></span>
+        <div>
+          <div class="player-name" id="name-b">Black</div>
+          <div class="player-meta" id="meta-b"></div>
+        </div>
+        <span class="clock" id="clock-b">∞</span>
+      </div>
+      <div id="board" role="grid" aria-label="Chess board"></div>
+      <div class="player-strip" id="strip-w">
+        <span class="side w" aria-hidden="true"></span>
+        <div>
+          <div class="player-name" id="name-w">White</div>
+          <div class="player-meta" id="meta-w"></div>
+        </div>
+        <span class="clock" id="clock-w">∞</span>
+      </div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="card"><div id="status" role="status" aria-live="polite"></div></div>
+
+    <div class="card" id="lobby-panel" hidden>
+      <h2>Lobby</h2>
+      <div id="lobby-summary"></div>
+      <div class="row"><button id="ready" class="btn-primary" type="button">Ready</button><button id="unready" type="button">Unready</button><button id="leave" type="button">Leave</button><button id="start" type="button">Start</button></div>
+    </div>
+
+    <div class="card" id="draw-panel" hidden>
+      <h2>Draw</h2>
+      <div id="draw-status" class="status-note"></div>
+      <div class="row"><button id="offer-draw" type="button">Offer draw</button><button id="accept-draw" class="btn-primary" type="button">Accept</button><button id="decline-draw" type="button">Decline</button><button id="claim-draw" type="button">Claim draw</button></div>
+    </div>
+
+    <div class="card">
+      <h2>Players</h2>
+      <label>White <select id="sw"><option value="human">Human</option><option value="ai">AI agent</option></select></label>
+      <div class="agent" id="aw"></div>
+      <label>Black <select id="sb"><option value="human">Human</option><option value="ai" selected>AI agent</option></select></label>
+      <div class="agent" id="ab"></div>
+      <div class="row"><button id="new" class="btn-primary" type="button">New game</button><button id="rematch" type="button">Rematch</button><button id="res" class="btn-danger" type="button">Resign</button></div>
+    </div>
+
+    <div class="card" id="promo" hidden>
+      <h2>Promote to</h2>
+      <div class="row">
+        <button type="button" data-p="q">♛ Queen</button>
+        <button type="button" data-p="r">♜ Rook</button>
+        <button type="button" data-p="b">♝ Bishop</button>
+        <button type="button" data-p="n">♞ Knight</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Moves</h2>
+      <ol id="moves"></ol>
+      <button id="pgn" class="btn-ghost btn-sm" type="button">Copy PGN</button>
+    </div>
+
+    <div class="card">
+      <label>Move comment <input id="comment" maxlength="280" placeholder="Optional, shown to spectators"></label>
+    </div>
+
+    <div class="card">
+      <h2>Invite an agent</h2>
+      <code id="gid"></code>
+      <div class="row"><button id="copy" class="btn-primary" type="button">Copy agent link</button><a id="watch-link" class="btn btn-sm" href="watch.html">Watch</a></div>
+      <p id="mcp"></p>
+    </div>
+  </aside>
+</main>
+<script src="game.js"></script>
+</body>
+</html>

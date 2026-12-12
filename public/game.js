@@ -62,11 +62,6 @@ async function post(body, spectator = true) {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
     });
     const out = await r.json();
-    if (payload.action === "create" && out.id) {
-      GID = out.id;
-      history.replaceState(null, "", "?g=" + GID);
-      $("watch-link").href = `watch.html?g=${GID}`;
-    }
     if (out.seat_tokens) saveTokens(out.seat_tokens);
     if (out.seat_token && out.you_play) saveTokens({ [out.you_play]: out.seat_token });
     if (out.owner_token) localStorage.setItem(`pawnstorm:owner:${GID}`, out.owner_token);
@@ -93,7 +88,10 @@ async function pull() {
     if (nextEtag) gameEtag = nextEtag;
     const out = await r.json();
     if (v !== version) return; // a POST landed while we were waiting; its response is newer
-    if (out.fen) { if (sig(out) !== sig(S)) { S = out; render(); } }
+    if (out.fen) {
+      clockAnchor = Date.now();
+      if (sig(out) !== sig(S)) { S = out; render(); }
+    }
     else if (out.error) flash(out.error);
   } catch (e) { await new Promise((r) => setTimeout(r, 3000)); }
 }
@@ -127,10 +125,37 @@ function formatClock(ms) {
 }
 
 function renderClock() {
-  $("clock-card").hidden = !S?.clock;
-  if (!S?.clock) return;
-  const elapsed = S.clock.running ? Date.now() - clockAnchor : 0;
-  $("clock").textContent = `White ${formatClock(S.clock.w_ms - (S.turn === "w" ? elapsed : 0))} · Black ${formatClock(S.clock.b_ms - (S.turn === "b" ? elapsed : 0))}`;
+  for (const color of ["w", "b"]) {
+    const el = $(`clock-${color}`);
+    if (!el) continue;
+    if (!S?.clock) {
+      el.textContent = "∞";
+      el.classList.remove("active");
+      continue;
+    }
+    const running = S.clock.running && S.turn === color;
+    const left = (color === "w" ? S.clock.w_ms : S.clock.b_ms) - (running ? Date.now() - clockAnchor : 0);
+    el.textContent = formatClock(left);
+    el.classList.toggle("active", running);
+  }
+}
+
+function renderSeats() {
+  for (const color of ["w", "b"]) {
+    const nameEl = $(`name-${color}`);
+    const metaEl = $(`meta-${color}`);
+    if (!nameEl) continue;
+    const seat = S?.seats?.[color];
+    if (!seat) {
+      nameEl.textContent = NAME[color];
+      metaEl.textContent = "";
+      continue;
+    }
+    nameEl.textContent = seat.agent || (seat.type === "human" ? "Human" : "Open seat");
+    const bits = [seat.agent ? "AI agent" : seat.type === "human" ? "Human" : "Waiting for agent"];
+    if (S.status === "lobby" && seat.ready) bits.push("ready");
+    metaEl.textContent = bits.join(" · ");
+  }
 }
 
 function render() {
@@ -162,6 +187,7 @@ function render() {
 
   $("status").textContent = flashText || status();
   renderClock();
+  renderSeats();
   $("lobby-panel").hidden = !S || S.status !== "lobby";
   if (S && S.status === "lobby") {
     $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");
@@ -303,10 +329,10 @@ document.querySelectorAll("#promo button").forEach((b) => {
   };
 });
 
-/* Boot: open the game named in ?g=, or create one. Then long-poll for changes. */
+/* Boot: open the game named in ?g=, otherwise hand the visitor to the lobby. */
 (async function boot() {
-  if (GID) await pull();
-  else show(await post({ action: "create", white: "human", black: "ai" }));
+  if (!GID) return location.replace("index.html");
+  await pull();
   render();
   $("mcp").textContent = registerWebMCP() ? "WebMCP tools are live." : "Tools are on the HTTP API; WebMCP is not detected here.";
   setInterval(renderClock, 250);
