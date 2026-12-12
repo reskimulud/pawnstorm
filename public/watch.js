@@ -58,7 +58,7 @@ function renderCaptured() {
   }
 }
 
-/* Fit the board to the space left in the viewport after the strips and gutters. */
+/* Fill the viewport height with the board, shrinking only when the column is narrower. */
 let fitPending = false;
 function fitBoard() {
   if (fitPending) return;
@@ -66,22 +66,13 @@ function fitBoard() {
   requestAnimationFrame(() => {
     fitPending = false;
     const stage = document.querySelector(".board-stage");
-    const frame = stage && stage.querySelector(".board-frame");
-    if (!frame) return;
+    if (!stage) return;
     if (!window.matchMedia("(min-width:901px) and (min-height:560px)").matches) {
       stage.style.width = "";
       return;
     }
-    const area = stage.parentElement;
-    const rect = area.getBoundingClientRect();
-    const main = area.closest("main");
-    const padBottom = parseFloat(getComputedStyle(main).paddingBottom) || 0;
-    const gap = parseFloat(getComputedStyle(stage).rowGap) || 0;
-    const reserved = [...stage.children]
-      .reduce((n, el) => n + (el === frame ? 0 : el.getBoundingClientRect().height), 0) +
-      gap * Math.max(0, stage.children.length - 1);
-    const available = rect.bottom - padBottom - rect.top - reserved;
-    const size = Math.min(rect.width, available, 680);
+    const rect = stage.parentElement.getBoundingClientRect();
+    const size = Math.min(rect.width, rect.height);
     stage.style.width = `${Math.max(240, Math.round(size))}px`;
   });
 }
@@ -110,15 +101,11 @@ function renderClock() {
 
 /* Keep the nameplate nearest the viewer's side on top when the board flips. */
 function renderPlayers() {
-  const frame = document.querySelector(".board-frame");
-  const blackBlock = $("pb-b");
-  const whiteBlock = $("pb-w");
-  const top = flipped ? whiteBlock : blackBlock;
-  const bottom = flipped ? blackBlock : whiteBlock;
+  document.body.classList.toggle("flipped", flipped);
+  const top = $(flipped ? "pb-w" : "pb-b");
+  const bottom = $(flipped ? "pb-b" : "pb-w");
   top.classList.add("top");
   bottom.classList.remove("top");
-  frame.before(top);
-  frame.after(bottom);
   for (const color of ["w", "b"]) {
     const seat = S.seats[color];
     $(`name-${color}`).textContent = seat.agent || (seat.type === "human" ? "Human player" : "Open seat");
