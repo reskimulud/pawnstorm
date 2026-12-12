@@ -379,6 +379,8 @@ function createGameHandler(options = {}) {
           now: now(),
           spectator: body.spectator === true && !body.agent,
         }),
+        // A human join has no agent name, so the view cannot tell which seat was taken: keep join's answer.
+        ...(result.out.you_play ? { you_play: result.out.you_play, you_are: result.out.you_are } : {}),
       });
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });

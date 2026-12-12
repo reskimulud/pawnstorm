@@ -60,6 +60,7 @@ a{color:var(--brass-strong)}
 .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}
 .card-head h2{margin:0}
 
+[hidden]{display:none!important}
 button,.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:38px;padding:0 14px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--panel-2);color:var(--ink);font:600 .88rem/1 var(--font-ui);text-decoration:none;cursor:pointer;transition:background .15s,border-color .15s,color .15s,transform .1s}
 button:hover,.btn:hover{background:var(--panel-3);border-color:var(--brass)}
 button:active,.btn:active{transform:translateY(1px)}

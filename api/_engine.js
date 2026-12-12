@@ -14,7 +14,10 @@ const over = (s, g) => !!s.resigned || statusOf(s) === "finished" ||
   g.in_checkmate() || g.in_stalemate() || g.insufficient_material() ||
   halfmoveClock(g) >= 150 || repetitionCount(s) >= 5;
 const agentOf = (s, color) => s.seats[color].agent || s.seats[color].type;
-const brief = (seat) => ({ type: seat.type, agent: seat.agent, ready: !!seat.ready, webhook: !!seat.webhook });
+/* A seat is taken once an agent or a human holds its seat_token; otherwise anyone eligible may claim it. */
+const seatTaken = (seat) => !!(seat && (seat.agent || seat.claimed || seat.seat_token_hash));
+const seatOpen = (seat) => !!seat && !seatTaken(seat);
+const brief = (seat) => ({ type: seat.type, agent: seat.agent, ready: !!seat.ready, webhook: !!seat.webhook, open: seatOpen(seat) });
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest();
 const validAgent = (agent) => typeof agent === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(agent) && agent !== "human";
 const issueToken = (seat) => {
@@ -330,9 +333,8 @@ function pgnWithHeaders(s, { comments = false } = {}) {
 const create = (white = "human", black = "ai", options = {}) => {
   const visibility = options.visibility === "private" ? "private" : "public";
   const colorPref = ["white", "black", "random"].includes(options.color_pref) ? options.color_pref : "random";
-  const humanColor = colorPref === "random"
-    ? (Math.random() < 0.5 ? "w" : "b")
-    : (colorPref === "white" ? "w" : "b");
+  const types = { w: white === "ai" ? "ai" : "human", b: black === "human" ? "human" : "ai" };
+  const allAi = types.w === "ai" && types.b === "ai";
   const ownerToken = crypto.randomBytes(32).toString("hex");
   const defaultControl = white === "ai" && black === "ai" && visibility === "public"
     ? { base_ms: 600000, inc_ms: 5000 }
@@ -342,7 +344,8 @@ const create = (white = "human", black = "ai", options = {}) => {
     rev: 0,
     status: "lobby",
     visibility,
-    rated: options.rated === undefined ? (white === "ai" && black === "ai" && visibility === "public") : !!options.rated,
+    // Elo only ever applies between two registered agents, so a room with a human seat is always casual.
+    rated: allAi && (options.rated === undefined ? visibility === "public" : !!options.rated),
     time_control: timeControl,
     auto_start: options.auto_start !== false,
     created_at: options.now || Date.now(),
@@ -352,13 +355,19 @@ const create = (white = "human", black = "ai", options = {}) => {
     draw_offer: null,
     draw_offers: { w: 0, b: 0 },
     seats: {
-      w: { type: white === "ai" ? "ai" : "human", agent: null, ready: false },
-      b: { type: black === "human" ? "human" : "ai", agent: null, ready: false },
+      w: { type: types.w, agent: null, ready: false },
+      b: { type: types.b, agent: null, ready: false },
     },
   };
   const tokens = {};
-  const creatorSeat = s.seats[humanColor];
-  if (creatorSeat && creatorSeat.type === "human") {
+  // The creator takes a human seat: the color they asked for when it is human, otherwise any human seat.
+  const humanSeats = ["w", "b"].filter((c) => types[c] === "human");
+  const preferred = { white: "w", black: "b" }[colorPref];
+  const humanColor = humanSeats.includes(preferred)
+    ? preferred
+    : humanSeats[Math.floor(Math.random() * humanSeats.length)];
+  if (humanColor) {
+    const creatorSeat = s.seats[humanColor];
     tokens[humanColor] = issueToken(creatorSeat);
     creatorSeat.ready = false;
     creatorSeat.claimed = true;
@@ -422,8 +431,16 @@ async function join(s, { agent, color, webhook, lookup, human } = {}) {
   if (!human && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
   if (!human && ["w", "b"].some((c) => s.seats[c].agent === agent)) return { ok: false, error: "Agent already owns a seat." };
   const want = { white: "w", w: "w", black: "b", b: "b" }[String(color || "any").toLowerCase()];
-  const open = ["w", "b"].filter((c) => (!want || c === want) && s.seats[c].type === "ai" && (!s.seats[c].agent || (!human && s.seats[c].agent === agent)));
-  if (!open.length) return { ok: false, error: "No open AI seat. Seats set to human cannot be claimed by agents.", seats: { w: brief(s.seats.w), b: brief(s.seats.b) } };
+  // Agents claim AI seats only. Humans claim any empty seat, human seats first.
+  const claimable = (c) => human
+    ? seatOpen(s.seats[c])
+    : s.seats[c].type === "ai" && (!s.seats[c].agent || s.seats[c].agent === agent);
+  const open = ["w", "b"].filter((c) => (!want || c === want) && claimable(c));
+  if (human) open.sort((a, c) => (s.seats[a].type === "human" ? 0 : 1) - (s.seats[c].type === "human" ? 0 : 1));
+  if (!open.length) {
+    const error = human ? "No open seat to join." : "No open AI seat. Seats set to human cannot be claimed by agents.";
+    return { ok: false, error, seats: { w: brief(s.seats.w), b: brief(s.seats.b) } };
+  }
   const seat = s.seats[open[0]];
   let hook = null;
   if (webhook) {
@@ -603,11 +620,12 @@ function resign(s, { agent, seat_token, now = Date.now() } = {}) {
   if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
   const g = build(s);
   if (over(s, g)) return { ok: false, error: "Game is over." };
-  const t = g.turn();
-  const seat = s.seats[t];
+  // Either player may resign at any time; the seat_token says which side gives up.
+  const t = seatColor(s, seat_token);
   if (agent !== undefined && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
+  if (!t) return { ok: false, error: "Invalid or missing seat_token for this seat." };
+  const seat = s.seats[t];
   if (seat.type === "ai" && (!agent || seat.agent !== agent)) return { ok: false, error: "Not your seat." };
-  if (!validSeatToken(seat, seat_token)) return { ok: false, error: "Invalid or missing seat_token for this seat." };
   s.resigned = t;
   s.status = "finished";
   s.rev = (s.rev || 0) + 1;
@@ -618,10 +636,33 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
   if (statusOf(s) === "lobby") return { ok: false, error: "Start the lobby before creating a rematch." };
   const lazyOut = resolveLazy(s, now);
   if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-  if (!["w", "b"].some((c) => validSeatToken(s.seats[c], seat_token))) return { ok: false, error: "Invalid or missing seat_token for a seat in this game." };
-  const fresh = keep_agents ? null : create(white, black);
-  const seats = keep_agents ? { w: { ...s.seats.w }, b: { ...s.seats.b } } : fresh.seats;
-  const tokens = fresh ? issuedTokens(fresh) : {};
+  const requester = seatColor(s, seat_token);
+  if (!requester) return { ok: false, error: "Invalid or missing seat_token for a seat in this game." };
+  const tokens = {};
+  let seats;
+  if (keep_agents) {
+    seats = { w: { ...s.seats.w }, b: { ...s.seats.b } };
+  } else {
+    // Humans keep their seat (and seat_token) while it stays human; every other seat starts empty.
+    const types = { w: white === "ai" ? "ai" : "human", b: black === "human" ? "human" : "ai" };
+    seats = {};
+    for (const c of ["w", "b"]) {
+      const old = s.seats[c];
+      seats[c] = types[c] === "human" && old.type === "human" && seatTaken(old)
+        ? { ...old }
+        : { type: types[c], agent: null, ready: false };
+    }
+    // A human whose own seat turned into an AI seat moves to an empty human seat.
+    const keptSeat = ["w", "b"].some((c) => validSeatToken(seats[c], seat_token));
+    if (!keptSeat && s.seats[requester].type === "human") {
+      const other = requester === "w" ? "b" : "w";
+      const open = [requester, other].find((c) => seats[c].type === "human" && seatOpen(seats[c]));
+      if (open) {
+        tokens[open] = issueToken(seats[open]);
+        seats[open].claimed = true;
+      }
+    }
+  }
   s.moves = [];
   s.resigned = null;
   s.seats = seats;
@@ -639,6 +680,6 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
 module.exports = {
   create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw,
   makeMove, resign, newGame, pgnWithHeaders,
-  safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome,
+  safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome, seatOpen,
   resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME,
 };

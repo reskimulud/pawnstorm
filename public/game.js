@@ -5,7 +5,7 @@ const $ = (id) => document.getElementById(id);
 
 let GID = new URLSearchParams(location.search).get("g");
 let S = null, selected = null, busy = false, flashText = "", focusSq = "e2", version = 0, promo = null, gameEtag = null;
-let clockAnchor = 0;
+let clockAnchor = 0, flipped = false;
 
 const tokenKey = (id) => `pawnstorm:seat:${id}`;
 function storedTokens() {
@@ -23,6 +23,30 @@ function seatToken(color) {
 }
 function anySeatToken() {
   return seatToken("w") || seatToken("b");
+}
+function forgetToken(color) {
+  const current = storedTokens();
+  delete current[color];
+  localStorage.setItem(tokenKey(GID), JSON.stringify(current));
+}
+/* Human seats this browser holds a token for. Both, when two people share one device. */
+function mySeats() {
+  if (!S) return [];
+  const tokens = storedTokens();
+  return ["w", "b"].filter((c) => tokens[c] && S.seats[c].type === "human" && !S.seats[c].open);
+}
+const mine = (color) => mySeats().includes(color);
+/* Which of this browser's seat tokens an action should carry. */
+function tokenFor(action) {
+  if (!S) return anySeatToken();
+  const seats = mySeats();
+  const pick = (c) => (seats.includes(c) ? seatToken(c) : undefined);
+  if (action === "move") return pick(S.turn);
+  if (action === "accept_draw" || action === "decline_draw") return S.draw_offer ? pick(S.draw_offer.to) : undefined;
+  if (["resign", "offer_draw", "claim_draw", "new", "ready", "unready", "leave"].includes(action)) {
+    return pick(S.turn) || seatToken(seats[0]) || (action === "new" ? anySeatToken() : undefined);
+  }
+  return undefined;
 }
 function ownerToken() {
   if (!GID) return null;
@@ -52,11 +76,11 @@ async function post(body, spectator = true) {
   const payload = { ...body };
   if (spectator) payload.spectator = true;
   if (payload.action === "move" && $("comment").value) payload.comment = $("comment").value;
-  if (!payload.seat_token && payload.action === "move" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
-  if (!payload.seat_token && payload.action === "resign" && S && S.seats[S.turn].type === "human") payload.seat_token = seatToken(S.turn);
-  if (!payload.seat_token && ["ready", "unready", "leave", "offer_draw", "accept_draw", "decline_draw", "claim_draw"].includes(payload.action)) payload.seat_token = anySeatToken();
+  if (!payload.seat_token) {
+    const token = tokenFor(payload.action);
+    if (token) payload.seat_token = token;
+  }
   if (!payload.owner_token && payload.action === "start") payload.owner_token = ownerToken();
-  if (!payload.seat_token && payload.action === "new") payload.seat_token = anySeatToken();
   try {
     const r = await fetch(`/api/game?g=${GID || ""}`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
@@ -74,7 +98,7 @@ async function post(body, spectator = true) {
 }
 
 /* Cheap fingerprint: rerender only when the game actually moved or seats changed. */
-const sig = (s) => s && [s.rev, s.status, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.w.ready, s.seats.b.type, s.seats.b.agent, s.seats.b.ready].join("|");
+const sig = (s) => s && [s.rev, s.status, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.w.ready, s.seats.w.open, s.seats.b.type, s.seats.b.agent, s.seats.b.ready, s.seats.b.open].join("|");
 
 async function pull() {
   if (!GID || busy) return;
@@ -82,7 +106,7 @@ async function pull() {
   try {
     const headers = {};
     if (gameEtag) headers["If-None-Match"] = gameEtag;
-    const r = await fetch(`/api/game?g=${GID}&since=${S ? S.rev : 0}&wait=6&spectator=1`, { headers });
+    const r = await fetch(`/api/game?g=${GID}${S ? `&since=${S.rev}&wait=6` : ""}&spectator=1`, { headers });
     if (r.status === 304) return;
     const nextEtag = r.headers.get("ETag");
     if (nextEtag) gameEtag = nextEtag;
@@ -163,20 +187,34 @@ function fitBoard() {
       stage.style.width = "";
       return;
     }
-    const rect = stage.parentElement.getBoundingClientRect();
-    const size = Math.min(rect.width, rect.height);
+    // The board shares its row with the player cards, so only the space beside them is ours.
+    const area = stage.parentElement;
+    const rect = area.getBoundingClientRect();
+    const cards = area.querySelector(".board-left");
+    const gap = parseFloat(getComputedStyle(area).columnGap) || 0;
+    const width = rect.width - (cards ? cards.getBoundingClientRect().width + gap : 0);
+    const size = Math.min(width, rect.height);
     stage.style.width = `${Math.max(240, Math.round(size))}px`;
   });
 }
 window.addEventListener("resize", fitBoard);
 
+const openSeats = () => (S ? ["w", "b"].filter((c) => S.seats[c].open) : []);
+
 function status() {
   if (!S) return "Connecting…";
-  if (S.status === "lobby") return "Waiting in lobby.";
+  if (S.status === "lobby") {
+    const open = openSeats();
+    if (open.length) return `Waiting for ${open.map((c) => NAME[c]).join(" and ")} to join.`;
+    return mySeats().some((c) => !S.seats[c].ready) ? "Everyone is seated. Press Ready." : "Waiting for every player to be ready.";
+  }
   if (S.game_over) return S.result;
   const seat = S.seats[S.turn];
+  const check = S.in_check ? ", in check" : "";
+  if (mine(S.turn)) return `Your move as ${NAME[S.turn]}${check}.`;
+  if (seat.open) return `${NAME[S.turn]} to move, waiting for a player to join${check}.`;
   const who = seat.type === "human" ? "human" : `AI${seat.agent ? " (" + seat.agent + ")" : ""}`;
-  return `${NAME[S.turn]} to move, ${who}${S.in_check ? ", in check" : ""}.`;
+  return `${NAME[S.turn]} to move, ${who}${check}.`;
 }
 
 function formatClock(ms) {
@@ -213,21 +251,58 @@ function renderSeats() {
       metaEl.textContent = "";
       continue;
     }
-    nameEl.textContent = seat.agent || (seat.type === "human" ? "Human" : "Open seat");
-    const bits = [seat.agent ? "AI agent" : seat.type === "human" ? "Human" : "Waiting for agent"];
+    nameEl.textContent = seat.agent || (seat.open ? "Open seat" : mine(color) ? "You" : seat.type === "human" ? "Human" : "Open seat");
+    const bits = [seat.agent ? "AI agent" : seat.type === "human" ? (seat.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
     if (S.status === "lobby" && seat.ready) bits.push("ready");
     metaEl.textContent = bits.join(" · ");
   }
 }
 
+/* Offer open seats: anyone may take one; a seated player may take the other to play both sides here. */
+function renderJoin() {
+  const held = mySeats();
+  const open = S && !S.game_over ? openSeats().filter((c) => (held.length ? S.seats[c].type === "human" : S.seats[c].type === "human" || !S.rated)) : [];
+  $("join-panel").hidden = !open.length;
+  if (!open.length) return;
+  const names = open.map((c) => NAME[c]).join(" and ");
+  $("join-title").textContent = held.length ? "Waiting for an opponent" : "Join this game";
+  $("join-note").textContent = held.length
+    ? `Send the invite link to a friend so they can take ${names}, or play both sides on this device.`
+    : `${names} ${open.length > 1 ? "are" : "is"} open. Take a seat to play.`;
+  const actions = $("join-actions");
+  const key = `${open.join()}|${held.join()}`;
+  if (actions.dataset.key === key) return;
+  actions.dataset.key = key;
+  const buttons = open.map((c) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = held.length ? "" : "btn-primary";
+    b.textContent = held.length ? `Play ${NAME[c]} here too` : `Join as ${NAME[c]}`;
+    b.onclick = () => post({ action: "join", human: true, color: c });
+    return b;
+  });
+  if (held.length) {
+    const invite = document.createElement("button");
+    invite.type = "button";
+    invite.className = "btn-primary";
+    invite.textContent = "Copy invite link";
+    invite.onclick = copyInvite;
+    buttons.unshift(invite);
+  }
+  actions.replaceChildren(...buttons);
+}
+
 function render() {
   const board = $("board");
   board.innerHTML = "";
-  const rows = parse(S ? S.fen : "8/8/8/8/8/8/8/8");
+  const held = mySeats();
+  flipped = held.length === 1 && held[0] === "b";
+  let rows = parse(S ? S.fen : "8/8/8/8/8/8/8/8");
+  if (flipped) rows = rows.slice().reverse().map((row) => row.slice().reverse());
   const targets = selected && S ? S.legal_moves.filter((m) => m.uci.startsWith(selected)).map((m) => m.uci.slice(2, 4)) : [];
   const last = (S && S.last_move) || {};
   rows.forEach((row, r) => row.forEach((p, f) => {
-    const name = "abcdefgh"[f] + (8 - r);
+    const name = (flipped ? "hgfedcba" : "abcdefgh")[f] + (flipped ? r + 1 : 8 - r);
     const d = document.createElement("div");
     d.className = "sq " + ((r + f) % 2 ? "d" : "l") + (selected === name ? " sel" : "") +
       (targets.includes(name) ? " tgt" : "") + (last.from === name || last.to === name ? " last" : "");
@@ -249,14 +324,29 @@ function render() {
   renderClock();
   renderSeats();
   renderCaptured();
-  fillCoords("files-top", "abcdefgh");
-  fillCoords("files-bottom", "abcdefgh");
-  fillCoords("ranks-left", "87654321");
-  fillCoords("ranks-right", "87654321");
+  const files = flipped ? "hgfedcba" : "abcdefgh";
+  const ranks = flipped ? "12345678" : "87654321";
+  fillCoords("files-top", files);
+  fillCoords("files-bottom", files);
+  fillCoords("ranks-left", ranks);
+  fillCoords("ranks-right", ranks);
+  // Your own card sits next to your side of the board.
+  $("pc-w").style.order = flipped ? "0" : "";
+  $("pc-b").style.order = flipped ? "1" : "";
+  $(flipped ? "pb-w" : "pb-b").classList.add("top");
+  $(flipped ? "pb-b" : "pb-w").classList.remove("top");
   fitBoard();
+  renderJoin();
   $("lobby-panel").hidden = !S || S.status !== "lobby";
   if (S && S.status === "lobby") {
-    $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");
+    $("lobby-summary").textContent = ["w", "b"].map((c) => {
+      const seat = S.seats[c];
+      const who = seat.agent || (seat.open ? `open ${seat.type === "ai" ? "AI" : "human"} seat` : seat.type === "ai" ? "AI" : "human");
+      const state = seat.open ? "" : seat.ready ? ", ready" : ", not ready";
+      return `${NAME[c]}: ${who}${mine(c) ? " (you)" : ""}${state}`;
+    }).join(" · ");
+    for (const id of ["ready", "unready", "leave"]) $(id).hidden = !held.length;
+    $("start").hidden = !ownerToken();
   }
   $("draw-panel").hidden = !S || S.status !== "playing";
   if (S?.draw_offer) $("draw-status").textContent = `Draw offered by ${NAME[S.draw_offer.from]}.`;
@@ -300,6 +390,7 @@ function focusSquare(sq) {
 }
 
 function step(sq, df, dr) {
+  if (flipped) { df = -df; dr = -dr; }
   const f = FILES.indexOf(sq[0]) + df, r = Number(sq[1]) + dr;
   if (f < 0 || f > 7 || r < 1 || r > 8) return;
   focusSquare(FILES[f] + r);
@@ -308,7 +399,7 @@ function step(sq, df, dr) {
 function click(sq) {
   focusSq = sq;
   promo = null;
-  if (!S || S.game_over || S.seats[S.turn].type !== "human") return;
+  if (!S || S.game_over || S.status !== "playing" || !mine(S.turn)) return;
   if (selected && selected !== sq) {
     const moves = S.legal_moves.filter((x) => x.uci.startsWith(selected + sq));
     if (moves.length > 1) { promo = { from: selected, to: sq }; return render(); }
@@ -362,14 +453,31 @@ $("sb").onchange = (e) => changeSeats(e, S ? S.seats.w.type : "human", e.target.
 $("new").onclick = () => setSeats(S ? S.seats.w.type : "human", S ? S.seats.b.type : "ai");
 $("rematch").onclick = () => post({ action: "new", keep_agents: true });
 $("res").onclick = () => post({ action: "resign" });
-$("ready").onclick = () => post({ action: "ready" });
-$("unready").onclick = () => post({ action: "unready" });
-$("leave").onclick = () => post({ action: "leave" });
+/* Lobby actions apply to every seat this browser holds, so one device can seat both players. */
+async function forEachSeat(action, wanted = () => true) {
+  const seats = mySeats().filter((c) => wanted(S.seats[c]));
+  if (!seats.length) return flash(mySeats().length ? "Nothing to change." : "Join a seat first.");
+  for (const c of seats) {
+    const out = await post({ action, seat_token: seatToken(c) });
+    if (!out || out.error) return;
+    if (action === "leave") forgetToken(c);
+  }
+  render();
+}
+$("ready").onclick = () => forEachSeat("ready", (seat) => !seat.ready);
+$("unready").onclick = () => forEachSeat("unready", (seat) => seat.ready);
+$("leave").onclick = () => forEachSeat("leave");
 $("start").onclick = () => post({ action: "start" });
 $("offer-draw").onclick = () => post({ action: "offer_draw" });
 $("accept-draw").onclick = () => post({ action: "accept_draw" });
 $("decline-draw").onclick = () => post({ action: "decline_draw" });
 $("claim-draw").onclick = () => post({ action: "claim_draw" });
+async function copyInvite() {
+  const url = `${location.origin}/play.html?g=${GID}`;
+  try { await navigator.clipboard.writeText(url); flash("Invite link copied: " + url); }
+  catch (e) { flash(url); }
+}
+$("copy-invite").onclick = copyInvite;
 $("copy").onclick = async () => {
   const url = `${location.origin}/api/game?g=${GID}&format=agent`;
   try { await navigator.clipboard.writeText(url); flash("Copied: " + url); }
