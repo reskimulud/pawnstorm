@@ -127,7 +127,7 @@ function tools(ctx) {
       },
     },
     get_state: {
-      description: "Board (FEN for chess, table for poker), game_type, turn, history, seats, revision, result, legal moves and the next call to make. Pass seat_token to see your own hidden cards in poker.",
+      description: "Game-specific position, game_type, turn, history, seats, revision, result, legal moves and the next call to make. Pass seat_token when a game uses private seat information.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
       inputSchema: { type: "object", properties: { game, agent, seat_token: seatToken }, required: ["game"] },
       async run({ game, agent, seat_token }) {
