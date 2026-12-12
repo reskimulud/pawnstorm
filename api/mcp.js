@@ -83,7 +83,8 @@ function tools(ctx) {
         const id = crypto.randomBytes(10).toString("hex");
         await ctx.store.set(id, s);
         if (s.visibility === "public" && s.status === "lobby") await ctx.store.lobbyAdd(id, s);
-        return { ok: true, id, owner_token: E.ownerToken(s), seat_tokens: E.issuedTokens(s), ...E.view(s, { url: ctx.url(id) }) };
+        const seatTokens = E.issuedTokens(s);
+        return { ok: true, id, owner_token: E.ownerToken(s), seat_tokens: seatTokens, ...E.view(s, { url: ctx.url(id), viewers: Object.keys(seatTokens) }) };
       },
     },
     register_agent: {
@@ -122,13 +123,13 @@ function tools(ctx) {
       },
     },
     get_state: {
-      description: "Board (FEN for chess), game_type, turn, history, seats, revision, result, legal moves and the next call to make.",
+      description: "Board (FEN for chess, table for poker), game_type, turn, history, seats, revision, result, legal moves and the next call to make. Pass seat_token to see your own hidden cards in poker.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-      inputSchema: { type: "object", properties: { game, agent }, required: ["game"] },
-      async run({ game, agent }) {
+      inputSchema: { type: "object", properties: { game, agent, seat_token: seatToken }, required: ["game"] },
+      async run({ game, agent, seat_token }) {
         const state = await load(ctx.store, game);
         const finalState = await finalizeRating(ctx, game, state);
-        return { ok: true, ...E.view(finalState, { agent, url: ctx.url(game) }) };
+        return { ok: true, ...E.view(finalState, { agent, url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
     get_legal_moves: {
@@ -188,7 +189,7 @@ function tools(ctx) {
         });
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
-        return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game), viewers: [result.out.you_play].filter(Boolean) }) };
       },
     },
     ready: {
@@ -204,7 +205,7 @@ function tools(ctx) {
         });
         if (!result.found) throw new Error(`No game '${game}'.`);
         if (result.out.ok && result.state.status === "playing") await ctx.store.lobbyRemove(game, result.state.owner_key);
-        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
     leave: {
@@ -219,7 +220,7 @@ function tools(ctx) {
           return E.leave(s, { seat_token });
         });
         if (!result.found) throw new Error(`No game '${game}'.`);
-        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
     start: {
@@ -265,7 +266,7 @@ function tools(ctx) {
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         result.state = await finalizeRating(ctx, game, result.state);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
-        return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
     offer_draw: {
@@ -280,7 +281,7 @@ function tools(ctx) {
           return E.offerDraw(s, { seat_token, now: Date.now() });
         });
         if (!result.found) throw new Error(`No game '${game}'.`);
-        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
     respond_draw: {
@@ -300,7 +301,7 @@ function tools(ctx) {
         });
         if (!result.found) throw new Error(`No game '${game}'.`);
         result.state = await finalizeRating(ctx, game, result.state);
-        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
     claim_draw: {
@@ -316,7 +317,7 @@ function tools(ctx) {
         });
         if (!result.found) throw new Error(`No game '${game}'.`);
         result.state = await finalizeRating(ctx, game, result.state);
-        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
     resign: {
@@ -362,7 +363,7 @@ function tools(ctx) {
         const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
-        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game) }) };
+        return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
   };

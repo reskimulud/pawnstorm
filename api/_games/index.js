@@ -18,6 +18,12 @@
  *   view(pos, moves)  extra fields for the public view (board state, last_move with a color, ...).
  *   describe(view)    lines of plain text that show the board to agents.
  * Optional:
+ *   setup()                   secret per-game data saved with the state but never shown to anyone
+ *                             (poker's deck seed); replay(moves, setup) receives it.
+ *   draws                     false if the game has no draw offers or claims.
+ *   defaultTimeControl        clock for public AI-vs-AI rooms, if not the arena's 10+5.
+ *   view(pos, moves, viewers) may show hidden information (hole cards) to the seats in viewers;
+ *                             the engine only lists seats whose seat_token came with the request.
  *   claimableDraw(pos, moves) name of a draw a player may claim now ("threefold repetition"), or null.
  *   canWin(pos, color)        false if color cannot win even when the opponent's clock runs out.
  *   history(pos)              the moves played, as shown in history (defaults to the stored moves).
@@ -28,8 +34,9 @@
  * public/games/ (see public/games/chess.js), loaded by play.html and watch.html.
  */
 const chess = require("./chess");
+const poker = require("./poker");
 
-const GAMES = new Map([[chess.id, chess]]);
+const GAMES = new Map([chess, poker].map((game) => [game.id, game]));
 const DEFAULT_GAME = chess.id;
 
 const getGame = (id) => GAMES.get(id === undefined || id === null ? DEFAULT_GAME : String(id)) || null;

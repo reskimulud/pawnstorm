@@ -24,10 +24,9 @@ function statusText() {
 function render() {
   if (!S) return;
   const next = Arena.gameFor(S);
-  if (next !== game) {
+  if (next !== game || !board) {
     game = next;
-    board = game ? game.createBoard($("board-frame"), {}) : null;
-    Arena.fitBoard(game?.aspect);
+    board = Arena.mountBoard(game, {});
   }
   Arena.placeSeats(flipped);
   board?.render(S, { flipped, canMove: () => false });
@@ -37,7 +36,7 @@ function render() {
   if (game?.recordLabel && !$("pgn").classList.contains("copied")) $("pgn").querySelector(".label").textContent = `Copy ${game.recordLabel}`;
   Arena.renderPlayers(S, game, describeSeat);
   Arena.renderClocks(S, clockAnchor);
-  Arena.renderMoves($("moves"), S);
+  Arena.renderMoves($("moves"), S, game);
   Arena.fitBoard();
 }
 

@@ -241,7 +241,7 @@
     recordLabel: "PGN",
     createBoard,
     seatIcon,
-    renderCaptured,
+    renderSeatExtra: renderCaptured,
     turnNote: (S) => (S.in_check ? "in check" : ""),
   });
 })();

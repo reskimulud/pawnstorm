@@ -49,6 +49,11 @@ function tokenFor(action) {
   }
   return undefined;
 }
+/* Every seat token this browser holds for the game, so reads include our own hidden cards. */
+function readHeaders(extra = {}) {
+  const tokens = Object.values(storedTokens()).filter((t) => typeof t === "string" && /^[0-9a-f]{32}$/.test(t));
+  return tokens.length ? { ...extra, "X-Seat-Token": tokens.join(",") } : extra;
+}
 function ownerToken() {
   if (!GID) return null;
   return localStorage.getItem(`pawnstorm:owner:${GID}`);
@@ -84,7 +89,7 @@ async function post(body, spectator = true) {
   if (!payload.owner_token && payload.action === "start") payload.owner_token = ownerToken();
   try {
     const r = await fetch(`/api/game?g=${GID || ""}`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      method: "POST", headers: readHeaders({ "Content-Type": "application/json" }), body: JSON.stringify(payload),
     });
     const out = await r.json();
     if (out.seat_tokens) saveTokens(out.seat_tokens);
@@ -99,13 +104,13 @@ async function post(body, spectator = true) {
 }
 
 /* Cheap fingerprint: rerender only when the game actually moved or seats changed. */
-const sig = (s) => s && [s.rev, s.status, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.w.ready, s.seats.w.open, s.seats.b.type, s.seats.b.agent, s.seats.b.ready, s.seats.b.open].join("|");
+const sig = (s) => s && [s.rev, s.status, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.w.ready, s.seats.w.open, s.seats.b.type, s.seats.b.agent, s.seats.b.ready, s.seats.b.open, JSON.stringify(s.hole_cards || null)].join("|");
 
 async function pull() {
   if (!GID || busy) return;
   const v = version;
   try {
-    const headers = {};
+    const headers = readHeaders();
     if (gameEtag) headers["If-None-Match"] = gameEtag;
     const r = await fetch(`/api/game?g=${GID}${S ? `&since=${S.rev}&wait=6` : ""}&spectator=1`, { headers });
     if (r.status === 304) return;
@@ -186,7 +191,7 @@ function renderJoin() {
 /* Only the buttons that apply right now: respond to an offer made to you, otherwise offer or claim. */
 function renderDraw(held) {
   const playing = !!S && S.status === "playing" && !S.game_over;
-  $("draw-panel").hidden = !playing || !held.length;
+  $("draw-panel").hidden = !playing || !held.length || S.allows_draws === false;
   if ($("draw-panel").hidden) return;
   const offer = S.draw_offer;
   const toMe = !!offer && held.includes(offer.to);
@@ -201,13 +206,13 @@ function renderDraw(held) {
     : "Offer a draw, or keep playing.";
 }
 
+/* The board waits for the first state: until then the page does not know which game it shows. */
 function ensureBoard() {
+  if (!S) return;
   const next = Arena.gameFor(S);
   if (next === game && board) return;
   game = next;
-  board = game ? game.createBoard($("board-frame"), { onMove: (move) => post({ action: "move", move }) }) : null;
-  if (!game) $("board-frame").replaceChildren();
-  Arena.fitBoard(game?.aspect);
+  board = Arena.mountBoard(game, { onMove: (move) => post({ action: "move", move }) });
 }
 
 function render() {
@@ -255,7 +260,7 @@ function render() {
   $("aw").textContent = agentNote("w");
   $("ab").textContent = agentNote("b");
   $("gid").textContent = GID || "…";
-  Arena.renderMoves($("moves"), S);
+  Arena.renderMoves($("moves"), S, game);
 }
 
 /* WebMCP (navigator.modelContext) for agents holding this tab; same actions as the HTTP API. */

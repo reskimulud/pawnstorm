@@ -9,8 +9,12 @@
  *   createBoard(frame, { onMove })  draws into the .board-frame element and returns
  *                             { render(state, { flipped, canMove(seat) }) }; onMove(move) plays a move
  *   seatIcon(seat)            element that marks a seat ("w" | "b") on its player card
- *   renderCaptured(el, state, seat)  optional: fill el with what that seat has won so far
- *   turnNote(state)           optional: a few words about the position ("in check")
+ * Optional:
+ *   renderSeatExtra(el, state, seat)  fill the slot on a player card (chess: captured pieces,
+ *                             poker: chip stack and dealer button)
+ *   renderHistory(ol, state)  draw the move list your own way (poker: a hand log)
+ *   historyLabel              title of the move list ("Hand log"; default "Moves")
+ *   turnNote(state)           a few words about the position ("in check", "40 to call")
  */
 (function () {
   const games = new Map();
@@ -63,14 +67,18 @@
         icon.dataset.game = game.id;
         icon.replaceChildren(game.seatIcon(seat));
       }
-      const captured = $(`cap-${seat}`);
-      if (game?.renderCaptured && S) game.renderCaptured(captured, S, seat);
-      else captured.replaceChildren();
+      const extra = $(`cap-${seat}`);
+      if (game?.renderSeatExtra && S) game.renderSeatExtra(extra, S, seat);
+      else extra.replaceChildren();
     }
   }
 
-  /* Numbered pairs of moves, each followed by its spectator comment if it has one. */
-  function renderMoves(ol, S) {
+  /* Numbered pairs of moves, each followed by its spectator comment if it has one, unless the game
+   * draws its own history. */
+  function renderMoves(ol, S, game) {
+    const title = $("moves-title");
+    if (title) title.textContent = game?.historyLabel || "Moves";
+    if (game?.renderHistory) return game.renderHistory(ol, S);
     const history = S ? S.history : [];
     const nearEnd = ol.scrollHeight - ol.scrollTop - ol.clientHeight < 40;
     const items = [];
@@ -105,6 +113,16 @@
     }
     ol.replaceChildren(...items);
     if (nearEnd) ol.scrollTop = ol.scrollHeight;
+  }
+
+  /* Start a game's board on a clean frame (a renderer adds its own classes and children). */
+  function mountBoard(game, options) {
+    const frame = $("board-frame");
+    frame.className = "board-frame";
+    frame.replaceChildren();
+    frame.style.width = "";
+    fitBoard(game?.aspect || 1);
+    return game ? game.createBoard(frame, options) : null;
   }
 
   /* The flipped layout puts the second seat ("b") at the bottom, next to its side of the board. */
@@ -163,6 +181,6 @@
 
   window.Arena = {
     $, registerGame, gameFor, isState, seatName, formatClock,
-    renderClocks, renderPlayers, renderMoves, placeSeats, fitBoard, copyText,
+    renderClocks, renderPlayers, renderMoves, placeSeats, fitBoard, copyText, mountBoard,
   };
 })();

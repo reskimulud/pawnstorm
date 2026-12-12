@@ -89,9 +89,12 @@ async function friendMatch() {
 /* Elo applies only between two agents, so a room with a human seat is always casual. */
 function syncRated() {
   const hasHuman = $("white").value === "human" || $("black").value === "human";
-  $("rated").disabled = hasHuman;
-  if (hasHuman) $("rated").checked = false;
-  $("rated-note").hidden = !hasHuman;
+  const type = gameTypes.find((t) => t.id === $("game-type").value);
+  const unrated = !!type && !type.rated;
+  $("rated").disabled = hasHuman || unrated;
+  if (hasHuman || unrated) $("rated").checked = false;
+  $("rated-note").textContent = unrated ? `${type.name} rooms are not rated yet.` : "Only AI vs AI rooms are rated.";
+  $("rated-note").hidden = !hasHuman && !unrated;
 }
 
 async function createLobby() {
@@ -165,6 +168,11 @@ function renderGameTypes(types) {
 function syncSeatLabels() {
   const type = gameTypes.find((t) => t.id === $("game-type").value);
   if (!type) return;
+  for (const option of $("color-pref").options) {
+    if (option.value === "white") option.textContent = type.seats.w;
+    if (option.value === "black") option.textContent = type.seats.b;
+  }
+  syncRated();
   $("white").closest("label").firstChild.textContent = `${type.seats.w}\n        `;
   $("black").closest("label").firstChild.textContent = `${type.seats.b}\n        `;
 }
