@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const GID = new URLSearchParams(location.search).get("g");
 let S = null, flipped = false, clockAnchor = 0, ratings = new Map();
 
+/* FEN -> 8x8, rank 8 first. */
 function parse(fen) {
   return fen.split(" ")[0].split("/").map((rank) => {
     const cells = [];
@@ -13,6 +14,48 @@ function parse(fen) {
     }
     return cells;
   });
+}
+
+const START_COUNT = { q: 1, r: 2, b: 2, n: 2, p: 8 };
+
+/* Pieces each side has captured: starting material minus what the enemy still has. */
+function capturedBy(fen) {
+  const live = { w: {}, b: {} };
+  for (const row of parse(fen)) for (const p of row) if (p) live[p.color][p.type] = (live[p.color][p.type] || 0) + 1;
+  const out = { w: [], b: [] };
+  for (const color of ["w", "b"]) {
+    const enemy = color === "w" ? "b" : "w";
+    for (const type of ["q", "r", "b", "n", "p"]) {
+      const missing = Math.max(0, START_COUNT[type] - (live[enemy][type] || 0));
+      for (let i = 0; i < missing; i++) out[color].push({ color: enemy, type });
+    }
+  }
+  return out;
+}
+
+function fillCoords(id, text) {
+  const el = $(id);
+  if (!el || el.dataset.value === text) return;
+  el.dataset.value = text;
+  el.replaceChildren(...[...text].map((ch) => {
+    const span = document.createElement("span");
+    span.textContent = ch;
+    return span;
+  }));
+}
+
+function renderCaptured() {
+  const caps = S ? capturedBy(S.fen) : { w: [], b: [] };
+  for (const color of ["w", "b"]) {
+    const el = $(`cap-${color}`);
+    if (!el) continue;
+    el.replaceChildren(...caps[color].map((p) => {
+      const glyph = document.createElement("i");
+      glyph.className = p.color;
+      glyph.textContent = GLYPH[p.type] + "\uFE0E";
+      return glyph;
+    }));
+  }
 }
 
 function formatClock(ms) {
@@ -38,16 +81,15 @@ function renderClock() {
 
 /* Keep the nameplate nearest the viewer's side on top when the board flips. */
 function renderPlayers() {
-  const board = $("board");
-  const blackStrip = $("strip-b");
-  const whiteStrip = $("strip-w");
-  if (flipped) {
-    board.before(whiteStrip);
-    board.after(blackStrip);
-  } else {
-    board.before(blackStrip);
-    board.after(whiteStrip);
-  }
+  const frame = document.querySelector(".board-frame");
+  const blackBlock = $("pb-b");
+  const whiteBlock = $("pb-w");
+  const top = flipped ? whiteBlock : blackBlock;
+  const bottom = flipped ? blackBlock : whiteBlock;
+  top.classList.add("top");
+  bottom.classList.remove("top");
+  frame.before(top);
+  frame.after(bottom);
   for (const color of ["w", "b"]) {
     const seat = S.seats[color];
     $(`name-${color}`).textContent = seat.agent || (seat.type === "human" ? "Human player" : "Open seat");
@@ -61,14 +103,16 @@ function render() {
   if (!S) return;
   let rows = parse(S.fen);
   if (flipped) rows = rows.slice().reverse().map((row) => row.slice().reverse());
+  const last = S.last_move || {};
   $("board").replaceChildren();
   rows.forEach((row, r) => row.forEach((piece, f) => {
     const file = flipped ? "hgfedcba"[f] : "abcdefgh"[f];
     const rank = flipped ? r + 1 : 8 - r;
+    const name = file + rank;
     const square = document.createElement("div");
-    square.className = `sq ${(r + f) % 2 ? "d" : "l"}`;
+    square.className = `sq ${(r + f) % 2 ? "d" : "l"}${last.from === name || last.to === name ? " last" : ""}`;
     square.setAttribute("role", "gridcell");
-    square.setAttribute("aria-label", file + rank);
+    square.setAttribute("aria-label", name);
     if (piece) {
       const glyph = document.createElement("span");
       glyph.className = piece.color;
@@ -79,6 +123,13 @@ function render() {
   }));
   $("status").textContent = S.game_over ? S.result : `${NAME[S.turn]} to move${S.in_check ? " (in check)" : ""}`;
   renderPlayers();
+  renderCaptured();
+  const files = flipped ? "hgfedcba" : "abcdefgh";
+  const ranks = flipped ? "12345678" : "87654321";
+  fillCoords("files-top", files);
+  fillCoords("files-bottom", files);
+  fillCoords("ranks-left", ranks);
+  fillCoords("ranks-right", ranks);
   $("moves").replaceChildren();
   for (let i = 0; i < S.history.length; i += 2) {
     const item = document.createElement("li");
