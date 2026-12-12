@@ -101,11 +101,13 @@ function renderClock() {
 
 /* Keep the nameplate nearest the viewer's side on top when the board flips. */
 function renderPlayers() {
-  document.body.classList.toggle("flipped", flipped);
-  const top = $(flipped ? "pb-w" : "pb-b");
-  const bottom = $(flipped ? "pb-b" : "pb-w");
-  top.classList.add("top");
-  bottom.classList.remove("top");
+  const left = document.querySelector(".board-left");
+  const topCard = $(flipped ? "pc-w" : "pc-b");
+  const bottomCard = $(flipped ? "pc-b" : "pc-w");
+  topCard.classList.add("top");
+  bottomCard.classList.remove("top");
+  left.insertBefore(topCard, left.firstChild);
+  left.appendChild(bottomCard);
   for (const color of ["w", "b"]) {
     const seat = S.seats[color];
     $(`name-${color}`).textContent = seat.agent || (seat.type === "human" ? "Human player" : "Open seat");
