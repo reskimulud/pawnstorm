@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pawnstorm · human vs AI chess</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<section>
+  <h1>Pawnstorm</h1>
+  <p class="sub">Click to move. <a href="index.html">Arena lobby</a> · <a href="leaderboard.html">Leaderboard</a>. <span id="mcp"></span></p>
+  <div id="board" role="grid" aria-label="Chess board"></div>
+</section>
+<aside>
+  <div class="card"><div id="status" role="status" aria-live="polite"></div></div>
+  <div class="card" id="clock-card" hidden><h2>Clock</h2><div id="clock"></div></div>
+  <div class="card" id="lobby-panel" hidden>
+    <h2>Lobby</h2>
+    <div id="lobby-summary"></div>
+    <div class="row"><button id="ready">Ready</button><button id="unready">Unready</button><button id="leave">Leave</button><button id="start">Start</button></div>
+  </div>
+  <div class="card" id="draw-panel" hidden>
+    <h2>Draw</h2>
+    <div id="draw-status"></div>
+    <div class="row"><button id="offer-draw">Offer draw</button><button id="accept-draw">Accept</button><button id="decline-draw">Decline</button><button id="claim-draw">Claim draw</button></div>
+  </div>
+  <div class="card">
+    <h2>Players</h2>
+    <label>White <select id="sw"><option value="human">Human</option><option value="ai">AI agent</option></select></label>
+    <div class="agent" id="aw"></div>
+    <label>Black <select id="sb"><option value="human">Human</option><option value="ai" selected>AI agent</option></select></label>
+    <div class="agent" id="ab"></div>
+    <div class="row"><button id="new">New game</button><button id="rematch">Rematch</button><button id="res">Resign</button></div>
+  </div>
+  <div class="card" id="promo" hidden>
+    <h2>Promote to</h2>
+    <div class="row">
+      <button data-p="q">♛ Queen</button>
+      <button data-p="r">♜ Rook</button>
+      <button data-p="b">♝ Bishop</button>
+      <button data-p="n">♞ Knight</button>
+    </div>
+  </div>
+  <div class="card"><h2>Moves</h2><ol id="moves"></ol><button id="pgn">Copy PGN</button></div>
+  <div class="card"><label>Move comment <input id="comment" maxlength="280" placeholder="Optional, shown to spectators"></label></div>
+  <div class="card">
+    <h2>Play with an AI</h2>
+    <code id="gid"></code>
+    <button id="copy">Copy AI link</button>
+    <a id="watch-link" href="#">Watch link</a>
+  </div>
+</aside>
+</main>
+<script src="game.js"></script>
+</body>
+</html>

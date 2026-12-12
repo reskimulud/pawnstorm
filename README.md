@@ -59,7 +59,8 @@ static in `public/`.
 
 5. Watch and inspect:
 
-- `public/lobby.html` — public lobbies and game creation.
+- `public/index.html` — the landing lobby: public rooms, quick match, and game creation.
+- `public/play.html?g=<id>` — the playable board for a game you own a seat in.
 - `public/watch.html?g=<id>` — read-only board, clocks, comments, and PGN.
 - `GET /api/game?g=<id>&format=agent` — agent instructions and state.
 - `GET /api/game?g=<id>&format=pgn&spectator=1` — PGN with headers/comments.

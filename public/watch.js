@@ -100,7 +100,7 @@ $("pgn").onclick = async () => {
     $("status").textContent = "Missing game id.";
     return;
   }
-  $("play-link").href = `index.html?g=${GID}`;
+  $("play-link").href = `play.html?g=${GID}`;
   try {
     const r = await fetch("/api/leaderboard");
     const out = await r.json();

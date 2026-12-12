@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const tokenKey = (id) => `pawnstorm:seat:${id}`;
+const legacyGameId = new URLSearchParams(location.search).get("g");
+if (legacyGameId) location.replace(`play.html?g=${encodeURIComponent(legacyGameId)}`);
 
 function save(id, data) {
   localStorage.setItem(tokenKey(id), JSON.stringify(data.seat_tokens || {}));
@@ -30,7 +32,7 @@ async function createLobby() {
   const out = await r.json();
   if (!out.ok) return $("lobby-status").textContent = out.error || "Could not create lobby.";
   save(out.id, out);
-  location.href = `index.html?g=${out.id}`;
+  location.href = `play.html?g=${out.id}`;
 }
 
 async function join(id) {
@@ -42,7 +44,7 @@ async function join(id) {
   const out = await r.json();
   if (!out.ok) return $("lobby-status").textContent = out.error || "Could not join.";
   localStorage.setItem(tokenKey(id), JSON.stringify({ [out.you_play]: out.seat_token }));
-  location.href = `index.html?g=${id}`;
+  location.href = `play.html?g=${id}`;
 }
 
 async function load() {
@@ -69,7 +71,7 @@ async function load() {
     joinButton.textContent = "Join as human";
     joinButton.onclick = () => join(game.id);
     const viewLink = document.createElement("a");
-    viewLink.href = `index.html?g=${game.id}`;
+    viewLink.href = `play.html?g=${game.id}`;
     viewLink.textContent = "View";
     actions.append(joinButton, viewLink);
     card.append(title, meta, actions);

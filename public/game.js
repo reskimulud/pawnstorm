@@ -303,10 +303,10 @@ document.querySelectorAll("#promo button").forEach((b) => {
   };
 });
 
-/* Boot: open the game named in ?g=, or create one. Then long-poll for changes. */
+/* Boot: open the game named in ?g=, otherwise hand the visitor to the lobby. */
 (async function boot() {
-  if (GID) await pull();
-  else show(await post({ action: "create", white: "human", black: "ai" }));
+  if (!GID) return location.replace("index.html");
+  await pull();
   render();
   $("mcp").textContent = registerWebMCP() ? "WebMCP tools are live." : "Tools are on the HTTP API; WebMCP is not detected here.";
   setInterval(renderClock, 250);
