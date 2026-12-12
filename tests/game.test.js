@@ -6,140 +6,7 @@ const { createMcpHandler } = require("../api/mcp");
 const { createLobbyHandler } = require("../api/lobby");
 const { createLeaderboardHandler } = require("../api/leaderboard");
 const { registerAgent, applyRating } = require("../api/_rating");
-
-class MemoryStore {
-  constructor() {
-    this.values = new Map();
-    this.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
-  }
-
-  ready() {
-    return true;
-  }
-
-  async get(id) {
-    this.calls.get++;
-    const value = this.values.get(String(id));
-    return value ? JSON.parse(JSON.stringify(value)) : null;
-  }
-
-  async getRev(id) {
-    this.calls.getRev++;
-    const value = this.values.get(`pawnstorm:${id}:rev`);
-    return value === undefined ? null : Number(value);
-  }
-
-  async getDeadline(id) {
-    this.calls.getDeadline++;
-    const value = this.values.get(`pawnstorm:${id}:deadline`);
-    return value === undefined ? null : Number(value);
-  }
-
-  async set(id, state) {
-    this.values.set(String(id), JSON.parse(JSON.stringify(state)));
-    this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
-    const deadline = state.clock?.running
-      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
-      : null;
-    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
-    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
-  }
-
-  async cas(id, state, expectedRev) {
-    const current = this.values.get(String(id));
-    if (!current || (current.rev || 0) !== expectedRev) return false;
-    this.values.set(String(id), JSON.parse(JSON.stringify(state)));
-    this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
-    const deadline = state.clock?.running
-      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
-      : null;
-    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
-    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
-    return true;
-  }
-
-  async limit(key, max, windowSeconds) {
-    this.calls.limit++;
-    const record = this.values.get(key) || { count: 0, expiresAt: Date.now() + windowSeconds * 1000 };
-    if (record.expiresAt <= Date.now()) {
-      record.count = 0;
-      record.expiresAt = Date.now() + windowSeconds * 1000;
-    }
-    record.count++;
-    this.values.set(key, record);
-    const ttl = Math.max(1, Math.ceil((record.expiresAt - Date.now()) / 1000));
-    return [record.count <= max ? 1 : 0, ttl];
-  }
-  async lobbyAdd(id, state) {
-    const entries = this.values.get("pawnstorm:lobby") || new Map();
-    entries.set(id, state.created_at);
-    this.values.set("pawnstorm:lobby", entries);
-    if (state.owner_key) {
-      const owned = this.values.get(`pawnstorm:lobby:owner:${state.owner_key}`) || new Map();
-      owned.set(id, state.created_at);
-      this.values.set(`pawnstorm:lobby:owner:${state.owner_key}`, owned);
-    }
-  }
-
-  async lobbyRemove(id, ownerKey) {
-    this.values.get("pawnstorm:lobby")?.delete(id);
-    if (ownerKey) this.values.get(`pawnstorm:lobby:owner:${ownerKey}`)?.delete(id);
-  }
-
-  async lobbyEntries() {
-    return [...(this.values.get("pawnstorm:lobby") || new Map()).entries()].map(([id, created_at]) => ({ id, created_at }));
-  }
-
-  async lobbyOwned(ownerKey) {
-    return [...(this.values.get(`pawnstorm:lobby:owner:${ownerKey}`) || new Map()).entries()]
-      .map(([id, created_at]) => ({ id, created_at }));
-  }
-
-  async registerAgent(agent, hash) {
-    const key = `pawnstorm:agent:${agent}:key`;
-    if (this.values.has(key)) return null;
-    this.values.set(key, hash);
-    return "OK";
-  }
-
-  async agentKeyHash(agent) {
-    return this.values.get(`pawnstorm:agent:${agent}:key`) || null;
-  }
-
-  async pairEligible(key, gameId, now) {
-    const pairs = this.values.get(key) || new Map();
-    for (const [id, timestamp] of pairs) if (timestamp < now - 24 * 60 * 60 * 1000) pairs.delete(id);
-    if (pairs.size >= 5) return 0;
-    pairs.set(gameId, now);
-    this.values.set(key, pairs);
-    return 1;
-  }
-
-  async ratingStats(agent) {
-    return this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 };
-  }
-
-  async ratingFor(agent) {
-    return this.values.get("pawnstorm:elo")?.get(agent) || 1200;
-  }
-
-  async updateRatings(a, ratingA, statsA, b, ratingB, statsB) {
-    const elo = this.values.get("pawnstorm:elo") || new Map();
-    elo.set(a, ratingA);
-    elo.set(b, ratingB);
-    this.values.set("pawnstorm:elo", elo);
-    this.values.set(`pawnstorm:stats:${a}`, statsA);
-    this.values.set(`pawnstorm:stats:${b}`, statsB);
-    return 1;
-  }
-
-  async leaderboard() {
-    return [...(this.values.get("pawnstorm:elo") || new Map()).entries()]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 50)
-      .map(([agent, elo]) => ({ agent, elo, ...(this.values.get(`pawnstorm:stats:${agent}`) || { w: 0, d: 0, l: 0, g: 0 }) }));
-  }
-}
+const { MemoryStore } = require("./memory-store");
 
 function response() {
   return {
@@ -351,7 +218,18 @@ test("lobby flow creates, joins, readies, and auto starts", async () => {
 
   const lobby = await call(createLobbyHandler({ store }), { method: "GET" });
   assert.equal(lobby.statusCode, 200);
-  assert.equal(lobby.json.games.length, 0);
+  assert.equal(lobby.json.games.length, 1);
+  assert.equal(lobby.json.games[0].status, "playing");
+  assert.deepEqual(lobby.json.games[0].open_seats, []);
+
+  const resigned = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "resign", agent: "white-ai", seat_token: white.seat_token },
+  });
+  assert.equal(resigned.json.status, "finished");
+
+  const after = await call(createLobbyHandler({ store }), { method: "GET" });
+  assert.equal(after.json.games.length, 0);
 });
 
 test("two agents cannot claim the same lobby seat", async () => {

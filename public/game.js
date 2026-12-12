@@ -108,6 +108,68 @@ function parse(fen) {
   });
 }
 
+const START_COUNT = { q: 1, r: 2, b: 2, n: 2, p: 8 };
+
+/* Pieces each side has captured: starting material minus what the enemy still has. */
+function capturedBy(fen) {
+  const live = { w: {}, b: {} };
+  for (const row of parse(fen)) for (const p of row) if (p) live[p.color][p.type] = (live[p.color][p.type] || 0) + 1;
+  const out = { w: [], b: [] };
+  for (const color of ["w", "b"]) {
+    const enemy = color === "w" ? "b" : "w";
+    for (const type of ["q", "r", "b", "n", "p"]) {
+      const missing = Math.max(0, START_COUNT[type] - (live[enemy][type] || 0));
+      for (let i = 0; i < missing; i++) out[color].push({ color: enemy, type });
+    }
+  }
+  return out;
+}
+
+function fillCoords(id, text) {
+  const el = $(id);
+  if (!el || el.dataset.value === text) return;
+  el.dataset.value = text;
+  el.replaceChildren(...[...text].map((ch) => {
+    const span = document.createElement("span");
+    span.textContent = ch;
+    return span;
+  }));
+}
+
+function renderCaptured() {
+  const caps = S ? capturedBy(S.fen) : { w: [], b: [] };
+  for (const color of ["w", "b"]) {
+    const el = $(`cap-${color}`);
+    if (!el) continue;
+    el.replaceChildren(...caps[color].map((p) => {
+      const glyph = document.createElement("i");
+      glyph.className = p.color;
+      glyph.textContent = GLYPH[p.type] + "\uFE0E";
+      return glyph;
+    }));
+  }
+}
+
+/* Fill the viewport height with the board, shrinking only when the column is narrower. */
+let fitPending = false;
+function fitBoard() {
+  if (fitPending) return;
+  fitPending = true;
+  requestAnimationFrame(() => {
+    fitPending = false;
+    const stage = document.querySelector(".board-stage");
+    if (!stage) return;
+    if (!window.matchMedia("(min-width:901px) and (min-height:560px)").matches) {
+      stage.style.width = "";
+      return;
+    }
+    const rect = stage.parentElement.getBoundingClientRect();
+    const size = Math.min(rect.width, rect.height);
+    stage.style.width = `${Math.max(240, Math.round(size))}px`;
+  });
+}
+window.addEventListener("resize", fitBoard);
+
 function status() {
   if (!S) return "Connecting…";
   if (S.status === "lobby") return "Waiting in lobby.";
@@ -172,8 +234,6 @@ function render() {
     d.dataset.sq = name; d.tabIndex = name === focusSq ? 0 : -1; d.setAttribute("role", "gridcell");
     d.setAttribute("aria-label", name + (p ? " " + NAME[p.color] + " " + p.type : ""));
     if (p) { const s = document.createElement("span"); s.className = p.color; s.textContent = GLYPH[p.type] + "\uFE0E"; d.append(s); }
-    if (r === 7) { const l = document.createElement("span"); l.className = "lbl file"; l.textContent = "abcdefgh"[f]; d.append(l); }
-    if (f === 0) { const l = document.createElement("span"); l.className = "lbl rank"; l.textContent = 8 - r; d.append(l); }
     d.onclick = () => click(name);
     d.onkeydown = (e) => {
       if (e.key === "Enter" || e.key === " ") { e.preventDefault(); return click(name); }
@@ -188,6 +248,12 @@ function render() {
   $("status").textContent = flashText || status();
   renderClock();
   renderSeats();
+  renderCaptured();
+  fillCoords("files-top", "abcdefgh");
+  fillCoords("files-bottom", "abcdefgh");
+  fillCoords("ranks-left", "87654321");
+  fillCoords("ranks-right", "87654321");
+  fitBoard();
   $("lobby-panel").hidden = !S || S.status !== "lobby";
   if (S && S.status === "lobby") {
     $("lobby-summary").textContent = ["w", "b"].map((c) => `${NAME[c]}: ${S.seats[c].agent || S.seats[c].type} (${S.seats[c].ready ? "ready" : "not ready"})`).join(" · ");

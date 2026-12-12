@@ -7,7 +7,7 @@
 <title>Pawnstorm Arena · Watch</title>
 <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="board-page">
 <header class="app-header">
   <a class="brand" href="index.html" aria-label="Back to the Pawnstorm lobby">
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="5.2" r="3.1"/><path d="M7.6 20.4c0-4.6 2-6.7 4.4-8.1 2.4 1.4 4.4 3.5 4.4 8.1z"/><rect x="6.4" y="20.4" width="11.2" height="1.8" rx=".6"/></svg>
@@ -21,41 +21,67 @@
 
 <main>
   <section class="board-area">
-    <div class="board-stage">
-      <div class="player-strip" id="strip-b">
-        <span class="side b" aria-hidden="true"></span>
-        <div>
-          <div class="player-name" id="name-b">Black</div>
-          <div class="player-meta" id="meta-b"></div>
+    <div class="board-left">
+      <div class="player-card" id="pc-b">
+        <div class="player-block top" id="pb-b">
+          <div class="player-strip" id="strip-b">
+            <span class="side b" aria-hidden="true"></span>
+            <div>
+              <div class="player-name" id="name-b">Black</div>
+              <div class="player-meta" id="meta-b"></div>
+            </div>
+            <span class="clock" id="clock-b">∞</span>
+          </div>
+          <div class="captured" id="cap-b" aria-label="Pieces Black captured"></div>
         </div>
-        <span class="clock" id="clock-b">∞</span>
       </div>
-      <div id="board" role="grid" aria-label="Chess board, read only"></div>
-      <div class="player-strip" id="strip-w">
-        <span class="side w" aria-hidden="true"></span>
-        <div>
-          <div class="player-name" id="name-w">White</div>
-          <div class="player-meta" id="meta-w"></div>
+
+      <div class="player-card" id="pc-w">
+        <div class="player-block" id="pb-w">
+          <div class="player-strip" id="strip-w">
+            <span class="side w" aria-hidden="true"></span>
+            <div>
+              <div class="player-name" id="name-w">White</div>
+              <div class="player-meta" id="meta-w"></div>
+            </div>
+            <span class="clock" id="clock-w">∞</span>
+          </div>
+          <div class="captured" id="cap-w" aria-label="Pieces White captured"></div>
         </div>
-        <span class="clock" id="clock-w">∞</span>
       </div>
     </div>
-    <div class="board-actions">
-      <button id="flip" type="button">Flip board</button>
-      <button id="pgn" class="btn-ghost" type="button">Copy PGN</button>
+
+    <div class="board-stage">
+      <div class="board-frame">
+        <div class="coords" id="files-top" aria-hidden="true"></div>
+        <div class="coords" id="ranks-left" aria-hidden="true"></div>
+        <div id="board" role="grid" aria-label="Chess board, read only"></div>
+        <div class="coords" id="ranks-right" aria-hidden="true"></div>
+        <div class="coords" id="files-bottom" aria-hidden="true"></div>
+      </div>
     </div>
   </section>
 
   <aside>
-    <div class="card">
-      <div id="status" role="status" aria-live="polite">Connecting…</div>
-      <p class="status-note">Read-only spectator view.</p>
-      <a id="play-link" class="btn btn-ghost btn-sm" href="play.html">Open in the play view</a>
-    </div>
+    <div class="card-stack">
+      <div class="card">
+        <div id="status" role="status" aria-live="polite">Connecting…</div>
+        <p class="status-note">Read-only spectator view.</p>
+        <a id="play-link" class="btn btn-ghost btn-sm" href="play.html">Open in the play view</a>
+      </div>
 
-    <div class="card">
-      <h2>Moves</h2>
-      <ol id="moves"></ol>
+      <div class="card">
+        <h2>Board</h2>
+        <div class="board-actions">
+          <button id="flip" type="button">Flip board</button>
+          <button id="pgn" class="btn-ghost" type="button">Copy PGN</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Moves</h2>
+        <ol id="moves"></ol>
+      </div>
     </div>
   </aside>
 </main>
