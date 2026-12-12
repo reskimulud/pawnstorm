@@ -7,6 +7,7 @@ const { createLobbyHandler } = require("../api/lobby");
 const { createLeaderboardHandler } = require("../api/leaderboard");
 const { registerAgent, applyRating } = require("../api/_rating");
 const { MemoryStore } = require("./memory-store");
+const { registerGame } = require("../api/_games");
 
 function response() {
   return {
@@ -315,6 +316,100 @@ test("new game keeps human seats that stay human", async () => {
   assert.equal(s.seats.w.open, undefined);
   assert.deepEqual(Object.keys(swapped.seat_tokens), [], "black is still held by the other human");
   assert.equal(E.view(s).seats.w.open, true);
+});
+
+/* A stand-in second game: take 1 or 2 from a pile of 5; whoever takes the last stone wins. */
+const nim = {
+  id: "nim",
+  name: "Nim",
+  seats: { w: "Red", b: "Blue" },
+  rated: false,
+  moveHelp: "the number of stones to take, 1 or 2",
+  moveExample: "1",
+  replay: (moves) => ({ left: 5 - moves.reduce((n, m) => n + Number(m), 0), ply: moves.length }),
+  turn: (pos) => (pos.ply % 2 ? "b" : "w"),
+  play(pos, input) {
+    const n = Number(input);
+    if (![1, 2].includes(n) || n > pos.left) return null;
+    pos.left -= n;
+    pos.ply++;
+    return String(n);
+  },
+  ending: (pos) => (pos.left === 0
+    ? { winner: pos.ply % 2 ? "w" : "b", result: `${pos.ply % 2 ? "Red" : "Blue"} took the last stone.` }
+    : null),
+  legalMoves: (pos) => ["1", "2"].filter((n) => Number(n) <= pos.left),
+  moveNames: (pos) => ["1", "2"].filter((n) => Number(n) <= pos.left),
+  view: (pos, moves) => ({
+    stones_left: pos.left,
+    last_move: moves.length ? { take: moves.at(-1), color: moves.length % 2 ? "w" : "b" } : null,
+  }),
+  describe: (v) => [`Stones left: ${v.stones_left}`],
+};
+
+test("another game plugs into the arena without engine changes", async () => {
+  const unregister = registerGame(nim);
+  try {
+    const store = new MemoryStore();
+    const handler = createGameHandler({ store, waitUntil: () => {} });
+    const created = (await call(handler, {
+      headers: { "x-forwarded-for": "203.0.113.40" },
+      body: { action: "create", game_type: "nim", white: "human", black: "human", color_pref: "red", visibility: "public", rated: true },
+    })).json;
+    assert.equal(created.ok, true, created.error);
+    assert.equal(created.game_type, "nim");
+    assert.deepEqual(created.seat_names, { w: "Red", b: "Blue" });
+    assert.equal(created.rated, false, "games that do not opt in are never rated");
+    assert.deepEqual(Object.keys(created.seat_tokens), ["w"]);
+    assert.equal(created.stones_left, 5);
+
+    const lobby = await call(createLobbyHandler({ store }), { method: "GET" });
+    assert.equal(lobby.json.games[0].game_type, "nim");
+
+    const id = created.id;
+    const red = created.seat_tokens.w;
+    const blue = (await call(handler, { query: { g: id }, body: { action: "join", human: true, color: "blue" } })).json;
+    assert.equal(blue.you_play, "b");
+    assert.equal(blue.you_are, "Blue");
+    await call(handler, { query: { g: id }, body: { action: "ready", seat_token: red } });
+    await call(handler, { query: { g: id }, body: { action: "ready", seat_token: blue.seat_token } });
+
+    const move = async (seat_token, m) => (await call(handler, { query: { g: id }, body: { action: "move", seat_token, move: m } })).json;
+    const illegal = await move(red, "3");
+    assert.equal(illegal.ok, false);
+    assert.deepEqual(illegal.legal_moves, ["1", "2"]);
+    assert.equal((await move(red, "2")).ok, true);
+    assert.equal((await move(blue.seat_token, "2")).ok, true);
+    const last = await move(red, "1");
+    assert.equal(last.ok, true);
+    assert.equal(last.game_over, true);
+    assert.equal(last.result, "Red took the last stone.");
+    assert.deepEqual(last.last_move, { take: "1", by: "human" });
+    assert.deepEqual((await store.get(id)).moves, ["2", "2", "1"]);
+
+    const text = response();
+    await handler({ method: "GET", query: { g: id, format: "text" }, headers: { host: "example.test" } }, text);
+    assert.match(text.body, /Nim game/);
+    assert.match(text.body, /Stones left: 0/);
+    const pgn = await call(handler, { method: "GET", query: { g: id, format: "pgn" } });
+    assert.equal(pgn.statusCode, 400, "a game without a record format has no PGN");
+  } finally {
+    unregister();
+  }
+});
+
+test("unknown game types are rejected and chess is the default", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const bad = await call(handler, { body: { action: "create", game_type: "checkers" } });
+  assert.equal(bad.statusCode, 400);
+  assert.deepEqual(bad.json.game_types, ["chess"]);
+  const created = await createGame(handler, "human", "ai");
+  assert.equal(created.game_type, "chess");
+  assert.deepEqual(created.seat_names, { w: "White", b: "Black" });
+  const legacy = E.create("human", "ai");
+  delete legacy.game_type;
+  assert.equal(E.view(legacy).game_type, "chess", "states saved before game_type existed are chess");
 });
 
 test("two agents cannot claim the same lobby seat", async () => {

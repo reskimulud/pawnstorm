@@ -1,18 +1,28 @@
-/* One game's rules and seats. State is plain JSON (moves list + seats) so it can live in KV. */
+/* Seats, lobbies, clocks, draws and results for one two-seat, turn-based game. The rules come from a
+ * game module in ./_games (chess today). State is plain JSON (moves list + seats) so it can live in KV. */
 const crypto = require("crypto");
 const dns = require("dns");
-const mod = require("../public/chess.js");
-const Chess = mod.Chess || mod;
+const { getGame, gameIds } = require("./_games");
 
-const NAME = { w: "White", b: "Black" };
+const NAME = getGame().seats;
 const statusOf = (s) => s.status || "playing";
 const CLOCK_GRACE_MS = 500;
 const IDLE_FORFEIT_MS = 15 * 60 * 1000;
-const uci = (m) => m.from + m.to + (m.promotion || "");
-const build = (s) => { const g = new Chess(); for (const m of s.moves) g.move(m); return g; };
-const over = (s, g) => !!s.resigned || statusOf(s) === "finished" ||
-  g.in_checkmate() || g.in_stalemate() || g.insufficient_material() ||
-  halfmoveClock(g) >= 150 || repetitionCount(s) >= 5;
+const other = (color) => (color === "w" ? "b" : "w");
+/* The game a state plays. States saved before games were pluggable are chess. */
+const gameOf = (s) => {
+  const game = getGame(s.game_type);
+  if (!game) throw new Error(`Unknown game_type '${s.game_type}'.`);
+  return game;
+};
+const validGameType = (id) => !!getGame(id);
+const build = (s) => gameOf(s).replay(s.moves);
+const over = (s, pos) => !!s.resigned || statusOf(s) === "finished" || !!gameOf(s).ending(pos, s.moves);
+/* "white", "black", "w", "first" or the game's own seat name ("red") -> "w" | "b". */
+const seatFromName = (game, name) => ({
+  w: "w", b: "b", white: "w", black: "b", first: "w", second: "b",
+  [game.seats.w.toLowerCase()]: "w", [game.seats.b.toLowerCase()]: "b",
+})[String(name || "").toLowerCase()] || null;
 const agentOf = (s, color) => s.seats[color].agent || s.seats[color].type;
 /* A seat is taken once an agent or a human holds its seat_token; otherwise anyone eligible may claim it. */
 const seatTaken = (seat) => !!(seat && (seat.agent || seat.claimed || seat.seat_token_hash));
@@ -59,51 +69,28 @@ function sanitizeComment(comment) {
     .trim();
 }
 
-function result(s, g) {
-  const won = () => NAME[g.turn() === "w" ? "b" : "w"];
+function result(s, pos) {
+  const N = gameOf(s).seats;
   if (s.result) return s.result;
-  if (s.timed_out) return `${NAME[s.timed_out]} lost on time. ${NAME[s.timed_out === "w" ? "b" : "w"]} wins.`;
-  if (s.idle_forfeit) return `${NAME[s.idle_forfeit]} lost by inactivity. ${NAME[s.idle_forfeit === "w" ? "b" : "w"]} wins.`;
-  if (s.resigned) return `${NAME[s.resigned]} resigned. ${NAME[s.resigned === "w" ? "b" : "w"]} wins.`;
-  if (g.in_checkmate()) return `Checkmate. ${won()} wins.`;
-  if (halfmoveClock(g) >= 150) return "Draw by 75-move rule.";
-  if (repetitionCount(s) >= 5) return "Draw by fivefold repetition.";
-  if (g.in_stalemate()) return "Draw by stalemate.";
-  if (g.insufficient_material()) return "Draw by insufficient material.";
-  return null;
+  if (s.timed_out) return `${N[s.timed_out]} lost on time. ${N[other(s.timed_out)]} wins.`;
+  if (s.idle_forfeit) return `${N[s.idle_forfeit]} lost by inactivity. ${N[other(s.idle_forfeit)]} wins.`;
+  if (s.resigned) return `${N[s.resigned]} resigned. ${N[other(s.resigned)]} wins.`;
+  return gameOf(s).ending(pos, s.moves)?.result || null;
+}
+
+/* Who won: { winner: "w" | "b" | null, draw } once the game is decided, null while it goes on. */
+function verdict(s, pos) {
+  if (s.result?.startsWith("Draw")) return { winner: null, draw: true };
+  const loser = s.resigned || s.timed_out || s.idle_forfeit;
+  if (loser) return { winner: other(loser), draw: false };
+  const end = gameOf(s).ending(pos, s.moves);
+  if (end) return { winner: end.winner || null, draw: !end.winner };
+  return statusOf(s) === "finished" ? { winner: null, draw: true } : null;
 }
 
 function outcome(s) {
   if (!s || statusOf(s) !== "finished") return null;
-  if (s.resigned) return { winner: s.resigned === "w" ? "b" : "w", draw: false };
-  if (s.timed_out) return { winner: s.timed_out === "w" ? "b" : "w", draw: false };
-  if (s.idle_forfeit) return { winner: s.idle_forfeit === "w" ? "b" : "w", draw: false };
-  const g = build(s);
-  if (g.in_checkmate()) return { winner: g.turn() === "w" ? "b" : "w", draw: false };
-  return { winner: null, draw: true };
-}
-
-function halfmoveClock(g) {
-  return Number(g.fen().split(" ")[4]) || 0;
-}
-
-function positionKey(fen) {
-  return fen.split(" ").slice(0, 4).join(" ");
-}
-
-function repetitionCount(s) {
-  const g = new Chess();
-  const counts = new Map();
-  const count = () => {
-    const key = positionKey(g.fen());
-    counts.set(key, (counts.get(key) || 0) + 1);
-  };
-  count();
-  for (const move of s.moves) {
-    g.move(move);
-    count();
-  }
-  return Math.max(...counts.values());
+  return verdict(s, build(s));
 }
 
 function normalizeTimeControl(timeControl) {
@@ -135,26 +122,23 @@ function clockRemaining(s, color, now) {
   return Math.max(0, available - elapsed);
 }
 
-function onlyKing(g, color) {
-  return g.board().flat().filter((piece) => piece && piece.color === color).every((piece) => piece.type === "k");
-}
-
 function resolveClock(s, now) {
   if (statusOf(s) !== "playing" || !s.clock?.running) return { ok: true, timeout: false };
-  const g = build(s);
-  if (over(s, g)) return { ok: true, timeout: false };
-  const turn = g.turn();
+  const game = gameOf(s);
+  const pos = game.replay(s.moves);
+  if (over(s, pos)) return { ok: true, timeout: false };
+  const turn = game.turn(pos);
   if (clockRemaining(s, turn, now) > 0) return { ok: true, timeout: false };
-  const opponent = turn === "w" ? "b" : "w";
+  const opponent = other(turn);
   s.clock.running = false;
   s.status = "finished";
   s.timed_out = turn;
   s.rev = (s.rev || 0) + 1;
-  if (onlyKing(g, opponent)) {
-    s.result = "Draw: opponent has only a king.";
+  if (game.canWin && !game.canWin(pos, opponent)) {
+    s.result = `Draw: ${game.seats[turn]} ran out of time, but ${game.seats[opponent]} cannot win.`;
     s.timed_out = null;
   }
-  return { ok: true, timeout: true, result: result(s, g) };
+  return { ok: true, timeout: true, result: result(s, pos) };
 }
 
 function resolveDrawOffer(s, now) {
@@ -166,10 +150,10 @@ function resolveDrawOffer(s, now) {
 
 function resolveIdle(s, now) {
   if (statusOf(s) !== "playing" || s.clock?.running) return { ok: true, idle_forfeit: false };
-  const g = build(s);
-  if (over(s, g)) {
+  const pos = build(s);
+  if (over(s, pos)) {
     s.status = "finished";
-    s.result = result(s, g);
+    s.result = result(s, pos);
     s.rev = (s.rev || 0) + 1;
     return { ok: true, automatic_draw: true, result: s.result };
   }
@@ -178,12 +162,12 @@ function resolveIdle(s, now) {
     s.rev = (s.rev || 0) + 1;
     return { ok: true, idle_forfeit: false };
   }
-  const turn = g.turn();
+  const turn = gameOf(s).turn(pos);
   if (s.seats[turn].type !== "ai" || now - s.idle_started_at < IDLE_FORFEIT_MS) return { ok: true, idle_forfeit: false };
   s.status = "finished";
   s.idle_forfeit = turn;
   s.rev = (s.rev || 0) + 1;
-  return { ok: true, idle_forfeit: true, result: result(s, g) };
+  return { ok: true, idle_forfeit: true, result: result(s, pos) };
 }
 
 function resolveLazy(s, now) {
@@ -196,11 +180,9 @@ function resolveLazy(s, now) {
 
 function nextDeadline(s, now) {
   if (statusOf(s) !== "playing") return null;
-  if (s.clock?.running) {
-    const turn = build(s).turn();
-    return now + clockRemaining(s, turn, now);
-  }
-  if (s.idle_started_at && s.seats[build(s).turn()].type === "ai") {
+  const turn = gameOf(s).turn(build(s));
+  if (s.clock?.running) return now + clockRemaining(s, turn, now);
+  if (s.idle_started_at && s.seats[turn].type === "ai") {
     return s.idle_started_at + IDLE_FORFEIT_MS;
   }
   return null;
@@ -208,7 +190,7 @@ function nextDeadline(s, now) {
 
 function clockView(s, now) {
   if (!s.clock) return null;
-  const turn = build(s).turn();
+  const turn = gameOf(s).turn(build(s));
   const control = normalizeTimeControl(s.time_control);
   const remaining = (color) => color === turn && s.clock.running
     ? clockRemaining(s, color, now)
@@ -264,75 +246,68 @@ function next(v, s, agent, url) {
 }
 
 function view(s, { agent, url, now = Date.now(), spectator = false } = {}) {
-  const g = build(s), done = over(s, g);
-  const last = g.history({ verbose: true }).slice(-1)[0];
-  const history = g.history();
-  const turn = g.turn();
+  const game = gameOf(s);
+  const pos = game.replay(s.moves), done = over(s, pos);
+  const N = game.seats;
+  const history = game.history ? game.history(pos) : s.moves.slice();
+  const turn = game.turn(pos);
+  const { last_move: last, ...board } = game.view(pos, s.moves);
   const you_play = agent ? ["w", "b"].find((c) => s.seats[c].agent === agent) || null : null;
+  const playing = !done && statusOf(s) === "playing";
   const v = {
     rev: s.rev || 0,
     status: statusOf(s),
+    game_type: game.id,
+    game_name: game.name,
+    seat_names: { w: N.w, b: N.b },
     visibility: s.visibility || "public",
     rated: !!s.rated,
     time_control: s.time_control || null,
     clock: clockView(s, now),
-    draw_offer: s.draw_offer ? { from: s.draw_offer.from, to: s.draw_offer.from === "w" ? "b" : "w", expires_at: s.draw_offer.offered_at + 60000 } : null,
-    halfmove_clock: halfmoveClock(g),
+    draw_offer: s.draw_offer ? { from: s.draw_offer.from, to: other(s.draw_offer.from), expires_at: s.draw_offer.offered_at + 60000 } : null,
+    draw_claim: playing && game.claimableDraw ? game.claimableDraw(pos, s.moves) : null,
     idle_forfeit_at: s.idle_started_at ? s.idle_started_at + IDLE_FORFEIT_MS : null,
     created_at: s.created_at || null,
-    fen: g.fen(), pgn: g.pgn(), turn, turn_name: NAME[turn],
-    in_check: g.in_check(), game_over: done, result: result(s, g),
+    ...board,
+    turn, turn_name: N[turn],
+    game_over: done, result: result(s, pos),
     ply: history.length, history, history_pairs: pairs(history),
     seats: { w: brief(s.seats.w), b: brief(s.seats.b) },
-    you_play, you_are: you_play ? NAME[you_play] : null,
+    you_play, you_are: you_play ? N[you_play] : null,
     my_turn: !!you_play && you_play === turn && !done,
     to_move: agentOf(s, turn),
-    last_move: last ? { san: last.san, from: last.from, to: last.to, by: agentOf(s, last.color) } : null,
-    legal_moves: done ? [] : g.moves({ verbose: true }).map((m) => ({ san: m.san, uci: uci(m) })),
+    last_move: last ? lastMove(s, last) : null,
+    legal_moves: done ? [] : game.legalMoves(pos),
     ...(spectator && !agent ? { comments: s.comments || {} } : {}),
   };
   v.next = next(v, s, agent, url);
   return v;
 }
 
-function pgnHeader(value) {
-  return String(value).replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+/* The game reports the mover's seat as color; the view names who played it instead. */
+function lastMove(s, { color, ...move }) {
+  return { ...move, by: agentOf(s, color) };
 }
 
+/* The game's downloadable record (PGN for chess), or null if the game has none. */
 function pgnWithHeaders(s, { comments = false } = {}) {
-  const g = build(s);
-  const history = g.history({ verbose: true });
-  const resultToken = s.result?.startsWith("Draw") || s.result?.startsWith("Draw:")
-    ? "1/2-1/2"
-    : s.resigned || s.timed_out || s.idle_forfeit
-      ? (s.resigned === "w" || s.timed_out === "w" || s.idle_forfeit === "w" ? "0-1" : "1-0")
-      : g.in_checkmate()
-        ? (g.turn() === "w" ? "0-1" : "1-0")
-        : "*";
-  const headers = [
-    ["Event", "Pawnstorm Arena"],
-    ["White", agentOf(s, "w")],
-    ["Black", agentOf(s, "b")],
-    ["Result", resultToken],
-    ["TimeControl", s.time_control ? `${s.time_control.base_ms / 1000}+${s.time_control.inc_ms / 1000}` : "-"],
-  ];
-  const lines = headers.map(([key, value]) => `[${key} "${pgnHeader(value)}"]`);
-  const moves = [];
-  for (let i = 0; i < history.length; i++) {
-    const move = history[i];
-    if (move.color === "w") moves.push(`${Math.floor(i / 2) + 1}. ${move.san}`);
-    else if (i === 0) moves.push(`1... ${move.san}`);
-    else moves.push(move.san);
-    const comment = comments ? s.comments?.[i] : null;
-    if (comment) moves.push(`{${comment.replace(/[{}]/g, "")}}`);
-  }
-  moves.push(resultToken);
-  return `${lines.join("\n")}\n\n${moves.join(" ")}`;
+  const game = gameOf(s);
+  if (!game.record) return null;
+  const pos = game.replay(s.moves);
+  return game.record(pos, {
+    players: { w: agentOf(s, "w"), b: agentOf(s, "b") },
+    verdict: verdict(s, pos),
+    timeControl: s.time_control || null,
+    comments: comments ? s.comments || {} : null,
+  });
 }
 
+/* white/black are the seat types ("human" | "ai") of the first and second seat, whatever the game
+ * calls them. options.game_type picks the game (chess when omitted). */
 const create = (white = "human", black = "ai", options = {}) => {
+  const game = getGame(options.game_type);
+  if (!game) throw new TypeError(`Unknown game_type '${options.game_type}'. Available: ${gameIds().join(", ")}.`);
   const visibility = options.visibility === "private" ? "private" : "public";
-  const colorPref = ["white", "black", "random"].includes(options.color_pref) ? options.color_pref : "random";
   const types = { w: white === "ai" ? "ai" : "human", b: black === "human" ? "human" : "ai" };
   const allAi = types.w === "ai" && types.b === "ai";
   const ownerToken = crypto.randomBytes(32).toString("hex");
@@ -343,9 +318,10 @@ const create = (white = "human", black = "ai", options = {}) => {
   const s = {
     rev: 0,
     status: "lobby",
+    game_type: game.id,
     visibility,
     // Elo only ever applies between two registered agents, so a room with a human seat is always casual.
-    rated: allAi && (options.rated === undefined ? visibility === "public" : !!options.rated),
+    rated: allAi && !!game.rated && (options.rated === undefined ? visibility === "public" : !!options.rated),
     time_control: timeControl,
     auto_start: options.auto_start !== false,
     created_at: options.now || Date.now(),
@@ -362,7 +338,7 @@ const create = (white = "human", black = "ai", options = {}) => {
   const tokens = {};
   // The creator takes a human seat: the color they asked for when it is human, otherwise any human seat.
   const humanSeats = ["w", "b"].filter((c) => types[c] === "human");
-  const preferred = { white: "w", black: "b" }[colorPref];
+  const preferred = seatFromName(game, options.color_pref);
   const humanColor = humanSeats.includes(preferred)
     ? preferred
     : humanSeats[Math.floor(Math.random() * humanSeats.length)];
@@ -430,7 +406,7 @@ async function safeWebhook(u, lookup = dns.promises.lookup) {
 async function join(s, { agent, color, webhook, lookup, human } = {}) {
   if (!human && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
   if (!human && ["w", "b"].some((c) => s.seats[c].agent === agent)) return { ok: false, error: "Agent already owns a seat." };
-  const want = { white: "w", w: "w", black: "b", b: "b" }[String(color || "any").toLowerCase()];
+  const want = seatFromName(gameOf(s), color);
   // Agents claim AI seats only. Humans claim any empty seat, human seats first.
   const claimable = (c) => human
     ? seatOpen(s.seats[c])
@@ -463,7 +439,7 @@ async function join(s, { agent, color, webhook, lookup, human } = {}) {
   return {
     ok: true,
     you_play: open[0],
-    you_are: NAME[open[0]],
+    you_are: gameOf(s).seats[open[0]],
     webhook: seat.webhook || null,
     seat_token: seatToken,
     webhook_secret: webhookSecret,
@@ -561,8 +537,8 @@ function respondDraw(s, { seat_token, decision, now = Date.now() } = {}) {
 function claimDraw(s, { seat_token, now = Date.now() } = {}) {
   if (statusOf(s) !== "playing") return { ok: false, error: "Game is not playing." };
   if (!seatColor(s, seat_token)) return { ok: false, error: "Invalid or missing seat_token." };
-  const g = build(s);
-  const rule = halfmoveClock(g) >= 100 ? "50-move rule" : repetitionCount(s) >= 3 ? "threefold repetition" : null;
+  const game = gameOf(s);
+  const rule = game.claimableDraw ? game.claimableDraw(game.replay(s.moves), s.moves) : null;
   if (!rule) return { ok: false, error: "No draw claim is available." };
   s.status = "finished";
   s.result = `Draw by ${rule}.`;
@@ -570,26 +546,24 @@ function claimDraw(s, { seat_token, now = Date.now() } = {}) {
   return { ok: true, result: s.result };
 }
 
-/* Accepts SAN ("Nf3", "e8=Q") or UCI ("e2e4", "e7e8q"). */
+/* move is written as the game expects (chess: SAN "Nf3" or UCI "g1f3"). */
 function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}) {
   const clockOut = resolveLazy(s, now);
   if (clockOut.timeout) return { ...clockOut, ok: false };
   if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
-  const g = build(s);
-  if (over(s, g)) return { ok: false, error: "Game is over.", result: result(s, g) };
-  if (typeof move !== "string" || move.length > 16 || !move.trim()) return { ok: false, error: "Provide 'move' (max 16 characters) in SAN (Nf3) or UCI (g1f3)." };
+  const game = gameOf(s);
+  const pos = game.replay(s.moves);
+  if (over(s, pos)) return { ok: false, error: "Game is over.", result: result(s, pos) };
+  if (typeof move !== "string" || move.length > 16 || !move.trim()) return { ok: false, error: `Provide 'move' (max 16 characters) as ${game.moveHelp}.` };
   if (comment !== undefined && sanitizeComment(comment) === null) return { ok: false, error: "comment must be a string of at most 280 characters." };
-  const t = g.turn(), seat = s.seats[t], who = NAME[t];
+  const t = game.turn(pos), seat = s.seats[t], who = game.seats[t];
   if (agent !== undefined && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
   if (seat.type === "ai" && (!agent || seat.agent !== agent)) return { ok: false, error: `${who} belongs to agent '${seat.agent || "no one"}'. Provide the owning agent name.` };
   if (!validSeatToken(seat, seat_token)) return { ok: false, error: "Invalid or missing seat_token for this seat." };
-  const u = /^([a-h][1-8])([a-h][1-8])([qrbn])?$/i.exec(String(move).trim());
-  const m = u
-    ? g.move({ from: u[1].toLowerCase(), to: u[2].toLowerCase(), promotion: (u[3] || "q").toLowerCase() })
-    : g.move(String(move).trim(), { sloppy: true });
-  if (!m) return { ok: false, error: `Illegal move '${move}'.`, legal_moves: view(s).legal_moves.map((x) => x.san) };
+  const played = game.play(pos, move);
+  if (!played) return { ok: false, error: `Illegal move '${move}'.`, legal_moves: game.moveNames(pos) };
   const ply = s.moves.length;
-  s.moves.push(m.san);
+  s.moves.push(played);
   if (comment !== undefined) {
     const clean = sanitizeComment(comment);
     if (clean) {
@@ -605,21 +579,21 @@ function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}
     s.clock[`${t}_ms`] = control.move_limit_ms || Math.max(0, available - elapsed) + control.inc_ms;
     s.clock.turn_started_at = now;
   }
-  if (over(s, g)) {
+  if (over(s, pos)) {
     s.status = "finished";
     if (s.clock) s.clock.running = false;
   }
   s.idle_started_at = now;
   s.rev = (s.rev || 0) + 1;
-  return { ok: true, played: m.san };
+  return { ok: true, played };
 }
 
 function resign(s, { agent, seat_token, now = Date.now() } = {}) {
   const lazyOut = resolveLazy(s, now);
   if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
   if (statusOf(s) === "lobby") return { ok: false, error: "Game has not started." };
-  const g = build(s);
-  if (over(s, g)) return { ok: false, error: "Game is over." };
+  const pos = build(s);
+  if (over(s, pos)) return { ok: false, error: "Game is over." };
   // Either player may resign at any time; the seat_token says which side gives up.
   const t = seatColor(s, seat_token);
   if (agent !== undefined && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
@@ -629,7 +603,7 @@ function resign(s, { agent, seat_token, now = Date.now() } = {}) {
   s.resigned = t;
   s.status = "finished";
   s.rev = (s.rev || 0) + 1;
-  return { ok: true, result: result(s, g) };
+  return { ok: true, result: result(s, pos) };
 }
 
 function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } = {}) {
@@ -681,5 +655,5 @@ module.exports = {
   create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw,
   makeMove, resign, newGame, pgnWithHeaders,
   safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome, seatOpen,
-  resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME,
+  resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME, validGameType, gameOf,
 };
