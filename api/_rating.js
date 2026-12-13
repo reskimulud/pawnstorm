@@ -41,14 +41,6 @@ async function applyRating(store, id, state, now = Date.now()) {
     a && b && a !== b;
   if (!eligible) return { applied: false };
 
-  const marked = await mutate(store, id, (current) => {
-    if (current.rated_applied) return { ok: false, error: "Already applied." };
-    current.rated_applied = true;
-    current.rev = (current.rev || 0) + 1;
-    return { ok: true };
-  });
-  if (!marked.found || !marked.out.ok) return { applied: false };
-
   const [hashA, hashB] = await Promise.all([store.agentKeyHash(a), store.agentKeyHash(b)]);
   if (!hashA || !hashB) return { applied: false };
   if (!await store.pairEligible(pairKey(a, b, game.id), id, now)) return { applied: false };
@@ -59,7 +51,7 @@ async function applyRating(store, id, state, now = Date.now()) {
     store.ratingStats(a, game.id),
     store.ratingStats(b, game.id),
   ]);
-  const outcome = E.outcome(marked.state);
+  const outcome = E.outcome(state);
   const scoreA = outcome.draw ? 0.5 : outcome.winner === "w" ? 1 : 0;
   const scoreB = 1 - scoreA;
   const nextA = newRating(ratingA, ratingB, scoreA, statsA.g);
@@ -76,7 +68,19 @@ async function applyRating(store, id, state, now = Date.now()) {
     nextStatsA.l++;
     nextStatsB.w++;
   }
-  await store.updateRatings(a, nextA, nextStatsA, b, nextB, nextStatsB, game.id);
+  if (!await store.updateRatings(a, nextA, nextStatsA, b, nextB, nextStatsB, game.id, id)) {
+    return { applied: false };
+  }
+  /* Mirror the flag onto the game for display. The rating is already durable; a failure here
+   * only leaves rated_applied false, and the guard above still blocks a second apply. */
+  try {
+    await mutate(store, id, (current) => {
+      if (current.rated_applied) return { ok: false };
+      current.rated_applied = true;
+      current.rev = (current.rev || 0) + 1;
+      return { ok: true };
+    });
+  } catch { /* cosmetic only */ }
   return { applied: true, game_type: game.id, ratings: { [a]: nextA, [b]: nextB } };
 }
 

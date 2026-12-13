@@ -165,17 +165,21 @@ const ratingFor = async (agent, game) => {
   const rating = await cmd("ZSCORE", eloKey(game), agent);
   return rating === null ? 1200 : Number(rating);
 };
-const updateRatings = (a, ratingA, statsA, b, ratingB, statsB, game) => cmd(
+/* One EVAL applies both ratings and takes the once-only guard, so a crash between the two
+ * can neither lose a result nor apply it twice. KEYS[4] lives as long as the game. */
+const updateRatings = (a, ratingA, statsA, b, ratingB, statsB, game, gameId) => cmd(
   "EVAL",
-  `redis.call("ZADD", KEYS[1], ARGV[1], ARGV[2])
+  `if not redis.call("SET", KEYS[4], 1, "NX", "EX", tonumber(ARGV[13])) then return 0 end
+redis.call("ZADD", KEYS[1], ARGV[1], ARGV[2])
 redis.call("ZADD", KEYS[1], ARGV[3], ARGV[4])
 redis.call("HSET", KEYS[2], "w", ARGV[5], "d", ARGV[6], "l", ARGV[7], "g", ARGV[8])
 redis.call("HSET", KEYS[3], "w", ARGV[9], "d", ARGV[10], "l", ARGV[11], "g", ARGV[12])
 return 1`,
-  "3",
+  "4",
   eloKey(game),
   statsKey(a, game),
   statsKey(b, game),
+  `pawnstorm:rated:${gameId}`,
   ratingA,
   a,
   ratingB,
@@ -188,6 +192,7 @@ return 1`,
   statsB.d,
   statsB.l,
   statsB.g,
+  TTL,
 );
 const leaderboard = async (game) => {
   const rows = await cmd("ZREVRANGE", eloKey(game), "0", "49", "WITHSCORES");

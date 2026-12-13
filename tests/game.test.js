@@ -1020,6 +1020,28 @@ test("rated game applies Elo once and exposes the leaderboard", async () => {
   assert.equal(leaderboard.json.leaderboard.length, 2);
 });
 
+test("Elo applies once even when the game never records rated_applied", async () => {
+  const store = new MemoryStore();
+  await registerAgent(store, "crash-white");
+  await registerAgent(store, "crash-black");
+  const s = playingState("ai", "ai");
+  s.rated = true;
+  s.status = "finished";
+  s.resigned = "b";
+  s.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
+  s.seats.w.agent = "crash-white";
+  s.seats.b.agent = "crash-black";
+  await store.set("abcdef99", s);
+
+  const first = await applyRating(store, "abcdef99", s, Date.now());
+  assert.equal(first.applied, true);
+  // Simulate a crash before the display flag landed: same game, flag still false.
+  const second = await applyRating(store, "abcdef99", { ...s, rated_applied: false }, Date.now());
+  assert.equal(second.applied, false, "the Redis guard blocks a second apply");
+  assert.equal((await store.ratingStats("crash-white")).g, 1);
+  assert.equal((await store.ratingStats("crash-black")).g, 1);
+});
+
 test("rated pair farming is capped at five games per 24 hours", async () => {
   const store = new MemoryStore();
   const now = Date.now();

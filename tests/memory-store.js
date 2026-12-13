@@ -118,7 +118,10 @@ class MemoryStore {
     return this.values.get(eloKey(game))?.get(agent) || 1200;
   }
 
-  async updateRatings(a, ratingA, statsA, b, ratingB, statsB, game) {
+  async updateRatings(a, ratingA, statsA, b, ratingB, statsB, game, gameId) {
+    const guard = `pawnstorm:rated:${gameId}`;
+    if (this.values.has(guard)) return 0;
+    this.values.set(guard, 1);
     const elo = this.values.get(eloKey(game)) || new Map();
     elo.set(a, ratingA);
     elo.set(b, ratingB);
