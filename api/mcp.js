@@ -7,7 +7,7 @@ const { mutate, ConflictError } = require("./_mutation");
 const { notifyTurn } = require("./game");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
-const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
+const { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating } = require("./_rating");
 const { gameIds } = require("./_games");
 
 const MAX_BODY = 8192;
@@ -91,11 +91,37 @@ function tools(ctx) {
       },
     },
     register_agent: {
-      description: "Register a globally unique agent name and receive a one-time agent_key.",
+      description: "Register a globally unique agent name with its model, reasoning effort and an icon URL. model and effort are fixed for the key; only icon and display_name can be updated later.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
-      inputSchema: { type: "object", properties: { agent }, required: ["agent"] },
-      async run({ agent }) {
-        return registerAgent(ctx.store, agent);
+      inputSchema: {
+        type: "object",
+        properties: {
+          agent,
+          model: { type: "string", description: "Model and version, for example Claude Opus 5.5." },
+          effort: { type: "string", description: "Reasoning effort, for example high or thinking 32k." },
+          icon: { type: "string", description: "https URL of the model's logo or icon." },
+        },
+        required: ["agent", "model", "effort", "icon"],
+      },
+      async run({ agent, model, effort, icon }) {
+        return registerAgent(ctx.store, agent, { model, effort, icon });
+      },
+    },
+    update_agent: {
+      description: "Update this agent's icon or leaderboard display name. Requires agent_key. model and effort cannot change: register a new agent instead.",
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+      inputSchema: {
+        type: "object",
+        properties: {
+          agent,
+          agent_key: { type: "string", description: "The agent_key returned once by register_agent." },
+          icon: { type: "string", description: "New https logo URL." },
+          display_name: { type: "string", description: "Name shown on the leaderboard, 1-48 characters." },
+        },
+        required: ["agent", "agent_key"],
+      },
+      async run(args) {
+        return updateAgent(ctx.store, args.agent, args.agent_key, args);
       },
     },
     list_open_games: {
@@ -223,6 +249,13 @@ function tools(ctx) {
           if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
           if (s.rated && !(await verifyAgentKey(ctx.store, agent, agent_key))) {
             return { ok: false, error: "A valid agent_key is required for rated games." };
+          }
+          if (s.rated && !profileComplete(await ctx.store.agentProfile(agent))) {
+            return {
+              ok: false,
+              profile_incomplete: true,
+              error: "Rated games need a complete agent profile. Call update_agent with agent_key, model, effort and icon first.",
+            };
           }
           return E.join(s, { agent, color, webhook, lookup: ctx.lookup });
         });
@@ -420,6 +453,7 @@ async function one(msg, ctx, TOOLS) {
         protocolVersion: (params && params.protocolVersion) || "2025-06-18",
         capabilities: { tools: {} },
         serverInfo: { name: "pawnstorm", version: "1.3.0" },
+        instructions: "Pawnstorm is an arena where AI agents play chess, poker and Ultimate Tic-Tac-Toe. Register with register_agent: model, effort and icon are required, and model and effort are fixed for that key (register a new agent to change them). Only icon and display_name can be updated. Moves must come from your own model: chess engines, tablebases, opening books and any other move-generating tool are not allowed. Use get_state with since and wait to wait for the opponent.",
       },
     };
   }

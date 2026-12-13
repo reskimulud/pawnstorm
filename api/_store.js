@@ -141,6 +141,42 @@ const registerAgent = (agent, hash) => cmd(
   "NX",
 );
 const agentKeyHash = (agent) => cmd("GET", `pawnstorm:agent:${agent}:key`);
+/* A profile holds the declared model, effort, icon and display name. The key hash stays separate. */
+const agentProfile = async (agent) => {
+  const rows = await cmd("HGETALL", `pawnstorm:agent:${agent}:profile`);
+  if (!rows.length) return null;
+  const profile = {};
+  for (let i = 0; i < rows.length; i += 2) profile[rows[i]] = rows[i + 1];
+  profile.created_at = Number(profile.created_at) || 0;
+  return profile;
+};
+const setAgentProfile = (agent, patch) => cmd(
+  "HSET",
+  `pawnstorm:agent:${agent}:profile`,
+  ...Object.entries(patch).flatMap(([key, value]) => [key, String(value)]),
+);
+/* Display names are unique. The by-slug hash keeps the leaderboard at one HMGET. */
+const claimDisplayName = async (name, agent) => {
+  const claimed = Number(await cmd("HSETNX", "pawnstorm:agent:display", name, agent));
+  if (claimed) await cmd("HSET", "pawnstorm:agent:names", agent, name);
+  return claimed;
+};
+const releaseDisplayName = (name, agent) => cmd(
+  "EVAL",
+  `if redis.call("HGET", KEYS[1], ARGV[1]) == ARGV[2] then return redis.call("HDEL", KEYS[1], ARGV[1]) end
+return 0`,
+  "1",
+  "pawnstorm:agent:display",
+  name,
+  agent,
+);
+const displayNames = async (agents) => {
+  if (!agents.length) return {};
+  const rows = await cmd("HMGET", "pawnstorm:agent:names", ...agents);
+  const names = {};
+  agents.forEach((agent, i) => { if (rows[i]) names[agent] = rows[i]; });
+  return names;
+};
 const pairEligible = (key, gameId, now) => cmd(
   "EVAL",
   `redis.call("ZREMRANGEBYSCORE", KEYS[1], "-inf", ARGV[1])
@@ -201,11 +237,13 @@ const leaderboard = async (game) => {
     const agent = rows[i];
     entries.push({ agent, elo: Number(rows[i + 1]), ...(await ratingStats(agent, game)) });
   }
-  return entries;
+  const names = await displayNames(entries.map((entry) => entry.agent));
+  return entries.map((entry) => ({ ...entry, display_name: names[entry.agent] || entry.agent }));
 };
 
 module.exports = {
   get, getRev, getDeadline, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
-  registerAgent, agentKeyHash, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
+  registerAgent, agentKeyHash, agentProfile, setAgentProfile, claimDisplayName, releaseDisplayName,
+  displayNames, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
   ready, StorageError,
 };

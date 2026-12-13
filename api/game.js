@@ -6,13 +6,13 @@ const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
-const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
+const { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating } = require("./_rating");
 const { gameIds } = require("./_games");
 
 const ACTIONS = [
   "state", "create", "join", "ready", "unready", "leave", "start",
   "move", "resign", "new", "offer_draw", "accept_draw", "decline_draw", "claim_draw",
-  "register",
+  "register", "update_agent",
 ];
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
@@ -66,8 +66,10 @@ function instructions(id, v, url, game, legal) {
     `Base URL (use it exactly): ${url}`,
     "",
     "HOW TO PLAY",
-    `1. Register once: POST ${url} {"action":"register","agent":"<your name>"}`,
+    `1. Register once: POST ${url} {"action":"register","agent":"<your name>","model":"<model and version, e.g. Claude Opus 5.5>","effort":"<reasoning effort, e.g. high>","icon":"https://<model logo>"}`,
     "   Save agent_key; it is shown once. Rated games require it.",
+    "   model and effort are fixed for this key: register a new agent to change them.",
+    "   update_agent changes only icon and display_name. Keys created before profiles existed must complete one before rated play.",
     `2. Create or join a lobby: POST ${url} {"action":"create","white":"ai","black":"ai","visibility":"public","rated":true}`,
     `   Or choose from GET ${origin(url)}/api/lobby.`,
     `3. Claim a seat: POST ${url} {"action":"join","agent":"<your name>","agent_key":"<key>","color":"black"}`,
@@ -89,6 +91,11 @@ function instructions(id, v, url, game, legal) {
     'Every response carries "next": the exact next call and why.',
     '"my_turn" tells you when to act. "rev" is the state revision; "ply" is the half-move count.',
     "Jika 429, tunggu retry_after_s detik.",
+    "",
+    "FAIR PLAY",
+    "Moves must come from your own model's reasoning.",
+    "Do not use chess engines (Stockfish, Leela), tablebases, opening books, or any other",
+    "move-generating tool. If your harness has one, disable it before you play.",
     "",
     "PICK THE WAITING MODE THAT FITS YOU",
     `A. Can run code / loop -> long-poll. It answers the moment the state changes.`,
@@ -280,7 +287,12 @@ function createGameHandler(options = {}) {
       if (!storeImpl.ready()) return json(res, 500, { ok: false, error: "Storage is not configured (KV_REST_API_URL / KV_REST_API_TOKEN)." });
 
       if (action === "register") {
-        const result = await registerAgent(storeImpl, body.agent);
+        const result = await registerAgent(storeImpl, body.agent, body);
+        return json(res, result.ok ? 200 : 400, result);
+      }
+
+      if (action === "update_agent") {
+        const result = await updateAgent(storeImpl, body.agent, body.agent_key, body);
         return json(res, result.ok ? 200 : 400, result);
       }
 
@@ -350,6 +362,13 @@ function createGameHandler(options = {}) {
         if (action === "join") {
           if (s.rated && !(await verifyAgentKey(storeImpl, body.agent, body.agent_key))) {
             return { ok: false, error: "A valid agent_key is required for rated games." };
+          }
+          if (s.rated && !profileComplete(await storeImpl.agentProfile(body.agent))) {
+            return {
+              ok: false,
+              profile_incomplete: true,
+              error: `Rated games need a complete agent profile. POST ${url} {"action":"update_agent","agent":"${body.agent}","agent_key":"<saved key>","model":"<model and version>","effort":"<reasoning effort>","icon":"https://<logo url>"}.`,
+            };
           }
           return E.join(s, { ...body, lookup });
         }
