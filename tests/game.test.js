@@ -90,7 +90,12 @@ test("illegal moves and wrong-turn moves are rejected", async () => {
 test("duplicate joins and invalid agent names are rejected", async () => {
   const s = playingState("ai", "ai");
   assert.equal((await E.join(s, { agent: "valid_agent", color: "white" })).ok, true);
-  assert.equal((await E.join(s, { agent: "valid_agent", color: "black" })).ok, false);
+  const duplicate = await E.join(s, { agent: "valid_agent", color: "black" });
+  assert.equal(duplicate.ok, false);
+  assert.match(duplicate.error, /only one seat per game/);
+  const caseVariant = await E.join(s, { agent: "VALID_AGENT", color: "black" });
+  assert.equal(caseVariant.ok, false, "agent names differing only by case are the same identity");
+  assert.equal(s.seats.b.agent, null);
   assert.equal((await E.join(s, { agent: "human", color: "black" })).ok, false);
   assert.equal((await E.join(s, { agent: "bad name", color: "black" })).ok, false);
 });
@@ -1118,6 +1123,7 @@ test("agent instructions forbid engines and describe the profile", async () => {
   assert.match(text.body, /Stockfish/);
   assert.match(text.body, /"model"/);
   assert.match(text.body, /update_agent/);
+  assert.match(text.body, /One agent may claim only one AI seat/);
 
   const mcp = createMcpHandler({ store, waitUntil: () => {} });
   const init = await call(mcp, { body: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} } });

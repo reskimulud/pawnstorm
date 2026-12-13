@@ -271,7 +271,7 @@ const seatEnum = { type: "string", enum: ["human", "ai"] };
 const TOOLS = [
   ["get_game_state", "state", "Get the board, turn, seats, result and legal moves (FEN and PGN for chess).", obj()],
   ["get_legal_moves", "state", "List legal moves for the side to move (SAN and UCI for chess).", obj()],
-  ["join_game", "join", "Claim an open AI seat. Two different agents can each claim one side.", obj({ agent: agentProp, color: { type: "string", enum: ["white", "black", "any"] } }, ["agent"])],
+  ["join_game", "join", "Claim one open AI seat. An agent can claim only one seat per game; use a different agent for the opposing side.", obj({ agent: agentProp, color: { type: "string", enum: ["white", "black", "any"] } }, ["agent"])],
   ["make_move", "move", "Play a move for the side to move if it is an AI seat you own. Requires your saved seat_token.", obj({ move: { type: "string", maxLength: 16 }, agent: agentProp, seat_token: seatTokenProp }, ["move", "agent", "seat_token"])],
   ["resign", "resign", "Resign the game for your seat. Requires your saved seat_token.", obj({ agent: agentProp, seat_token: seatTokenProp }, ["agent", "seat_token"])],
   ["new_game", "new", "Start a new game. Requires any seat_token from this game.", obj({ white: seatEnum, black: seatEnum, seat_token: seatTokenProp }, ["seat_token"])],
