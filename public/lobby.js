@@ -6,6 +6,34 @@ if (legacyGameId) location.replace(`play.html?g=${encodeURIComponent(legacyGameI
 const COLOR_NAME = { w: "White", b: "Black" };
 let loading = false;
 
+/* The room builder is a set of radio groups; read the checked one. */
+const val = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value;
+const seatKind = (value) => (value === "human" ? "Human" : "AI");
+
+/* "default" leaves the clock to the arena; "none" sends no limit (null). */
+const TIME_CONTROLS = {
+  "3+2": { base_ms: 180000, inc_ms: 2000 },
+  "5+0": { base_ms: 300000, inc_ms: 0 },
+  "10+0": { base_ms: 600000, inc_ms: 0 },
+  "10+5": { base_ms: 600000, inc_ms: 5000 },
+  step30: { base_ms: 30000, inc_ms: 0, move_limit_ms: 30000 },
+};
+const CONTROL_LABEL = { default: "Arena default", none: "No limit", step30: "30s per move" };
+const controlLabel = (value) => CONTROL_LABEL[value] || value;
+
+/* Drawn when a game ships no icon of its own. */
+const FALLBACK_ICON = '<rect x="3.2" y="3.2" width="7.2" height="7.2" rx="1.4"/><rect x="13.6" y="3.2" width="7.2" height="7.2" rx="1.4"/><rect x="3.2" y="13.6" width="7.2" height="7.2" rx="1.4"/><rect x="13.6" y="13.6" width="7.2" height="7.2" rx="1.4"/>';
+
+/* Icons are source-authored markup from the game modules, never user input. */
+function gameIcon(markup) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.innerHTML = markup || FALLBACK_ICON;
+  return svg;
+}
+
 function save(id, data) {
   localStorage.setItem(tokenKey(id), JSON.stringify(data.seat_tokens || {}));
   if (data.owner_token) localStorage.setItem(`pawnstorm:owner:${id}`, data.owner_token);
@@ -88,8 +116,8 @@ async function friendMatch() {
 
 /* Elo applies only between two agents, so a room with a human seat is always casual. */
 function syncRated() {
-  const hasHuman = $("white").value === "human" || $("black").value === "human";
-  const type = gameTypes.find((t) => t.id === $("game-type").value);
+  const hasHuman = val("white") === "human" || val("black") === "human";
+  const type = gameTypes.find((t) => t.id === val("game-type"));
   const unrated = !!type && !type.rated;
   $("rated").disabled = hasHuman || unrated;
   if (hasHuman || unrated) $("rated").checked = false;
@@ -97,27 +125,32 @@ function syncRated() {
   $("rated-note").hidden = !hasHuman && !unrated;
 }
 
+function updateSummary() {
+  const type = gameTypes.find((t) => t.id === val("game-type"));
+  if (!type) return;
+  const rated = $("rated").checked && !$("rated").disabled;
+  $("create-summary").textContent = [
+    type.name,
+    `${seatKind(val("white"))} vs ${seatKind(val("black"))}`,
+    controlLabel(val("time-control")),
+    val("visibility") === "private" ? "Private" : "Public",
+    rated ? "Rated" : "Casual",
+  ].join(" · ");
+}
+
 async function createLobby() {
-  const controls = {
-    none: null,
-    "3+2": { base_ms: 180000, inc_ms: 2000 },
-    "5+0": { base_ms: 300000, inc_ms: 0 },
-    "10+0": { base_ms: 600000, inc_ms: 0 },
-    "10+5": { base_ms: 600000, inc_ms: 5000 },
-    step30: { base_ms: 30000, inc_ms: 0, move_limit_ms: 30000 },
-  };
-  const selectedControl = $("time-control").value;
+  const control = val("time-control");
   const body = {
     action: "create",
-    game_type: $("game-type").value,
-    white: $("white").value,
-    black: $("black").value,
-    color_pref: $("color-pref").value,
-    visibility: $("visibility").value,
+    game_type: val("game-type"),
+    white: val("white"),
+    black: val("black"),
+    color_pref: val("color-pref"),
+    visibility: val("visibility"),
     rated: $("rated").checked && !$("rated").disabled,
     auto_start: $("auto-start").checked,
   };
-  if (selectedControl !== "default") body.time_control = controls[selectedControl];
+  if (control !== "default") body.time_control = control === "none" ? null : TIME_CONTROLS[control];
   const button = $("create");
   button.disabled = true;
   button.textContent = "Creating…";
@@ -158,23 +191,39 @@ async function join(id, button) {
 let gameTypes = [];
 function renderGameTypes(types) {
   if (!types.length || JSON.stringify(types) === JSON.stringify(gameTypes)) return;
+  const current = val("game-type");
+  const keep = types.some((t) => t.id === current) ? current : types[0].id;
   gameTypes = types;
-  const select = $("game-type");
-  const current = select.value;
-  select.replaceChildren(...types.map((t) => new Option(t.name, t.id, false, t.id === current)));
-  select.closest("label").hidden = types.length < 2;
+  $("game-types").replaceChildren(...types.map((type) => {
+    const card = document.createElement("label");
+    card.className = "pick";
+    card.title = `${type.name}: ${type.seats.w} vs ${type.seats.b}`;
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "game-type";
+    input.value = type.id;
+    input.checked = type.id === keep;
+    const name = document.createElement("span");
+    name.textContent = type.name;
+    const seats = document.createElement("small");
+    seats.textContent = `${type.seats.w} · ${type.seats.b}`;
+    card.append(input, gameIcon(type.icon), name, seats);
+    return card;
+  }));
+  $("game-field").hidden = types.length < 2;
   syncSeatLabels();
 }
+
 function syncSeatLabels() {
-  const type = gameTypes.find((t) => t.id === $("game-type").value);
+  const type = gameTypes.find((t) => t.id === val("game-type")) || gameTypes[0];
   if (!type) return;
-  for (const option of $("color-pref").options) {
-    if (option.value === "white") option.textContent = type.seats.w;
-    if (option.value === "black") option.textContent = type.seats.b;
-  }
+  $("seat-label-w").textContent = type.seats.w;
+  $("seat-label-b").textContent = type.seats.b;
+  $("pref-label-w").textContent = type.seats.w;
+  $("pref-label-b").textContent = type.seats.b;
+  $("seat-pref-field").hidden = val("white") !== "human" && val("black") !== "human";
   syncRated();
-  $("white").closest("label").firstChild.textContent = `${type.seats.w}\n        `;
-  $("black").closest("label").firstChild.textContent = `${type.seats.b}\n        `;
+  updateSummary();
 }
 
 function renderGames(games) {
@@ -267,9 +316,7 @@ async function load() {
 $("create").onclick = createLobby;
 $("quick-play").onclick = quickMatch;
 $("friend-play").onclick = friendMatch;
-$("game-type").onchange = syncSeatLabels;
-$("white").onchange = syncRated;
-$("black").onchange = syncRated;
+$("create-room").addEventListener("change", syncSeatLabels);
 syncRated();
 setInterval(() => {
   if (!document.hidden) load();
