@@ -705,9 +705,33 @@ test("poker keeps its own leaderboard, separate from chess", async () => {
   const chess = (await leaderboard()).json;
   assert.equal(chess.game_type, "chess", "chess is the default leaderboard");
   assert.deepEqual(chess.leaderboard, [], "poker results never touch chess ratings");
-  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker"]);
+  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker", "ultimate-tic-tac-toe"]);
   assert.equal(await store.ratingFor("poker-one"), 1200, "the chess rating of a poker winner is unchanged");
   assert.equal((await leaderboard({ game: "nim" })).statusCode, 400);
+});
+
+test("ultimate tic-tac-toe is rated on its own leaderboard", async () => {
+  const store = new MemoryStore();
+  await registerAgent(store, "utt-x");
+  await registerAgent(store, "utt-o");
+  const s = E.create("ai", "ai", { game_type: "ultimate-tic-tac-toe", rated: true, visibility: "public" });
+  assert.equal(s.rated, true, "AI-vs-AI Ultimate Tic-Tac-Toe can be rated");
+  s.status = "finished";
+  s.resigned = "b";
+  s.moves = ["0-0", "0-1", "1-0", "0-3", "3-0", "0-4", "4-0", "0-5"];
+  s.seats.w.agent = "utt-x";
+  s.seats.b.agent = "utt-o";
+  await store.set("abcdef77", s);
+
+  const applied = await applyRating(store, "abcdef77", s, Date.now());
+  assert.equal(applied.applied, true);
+  const leaderboard = (query) => call(createLeaderboardHandler({ store }), { method: "GET", query });
+  const uttResponse = await leaderboard({ game: "ultimate-tic-tac-toe" });
+  assert.equal(uttResponse.statusCode, 200);
+  const utt = uttResponse.json;
+  assert.deepEqual(utt.leaderboard.map((e) => e.agent).sort(), ["utt-o", "utt-x"]);
+  assert.ok(utt.leaderboard[0].elo > 1200 && utt.leaderboard[1].elo < 1200);
+  assert.deepEqual((await leaderboard({ game: "chess" })).json.leaderboard, [], "UTT results never touch chess ratings");
 });
 
 test("two agents cannot claim the same lobby seat", async () => {
