@@ -337,6 +337,7 @@ module.exports = {
   name: "Poker",
   seats: SEATS,
   rated: true,
+  icon: '<circle cx="12" cy="12" r="8.6"/><circle cx="12" cy="12" r="5"/><path d="M12 3.4V7M12 17v3.6M3.4 12H7M17 12h3.6M5.9 5.9l2.5 2.5M15.6 15.6l2.5 2.5M5.9 18.1l2.5-2.5M15.6 8.4l2.5-2.5"/>',
   // A match can end on the first hand (all in and call), and that still counts.
   minRatedMoves: 2,
   draws: false,

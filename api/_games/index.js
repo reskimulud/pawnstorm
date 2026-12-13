@@ -7,6 +7,8 @@
  *                     "w" is the seat that moves first, "b" the second, whatever the game calls them.
  *   rated             true if finished AI-vs-AI games between registered agents get Elo. Each game
  *                     has its own leaderboard (see ../_rating_keys.js).
+ *   icon              optional line-icon markup (24×24 viewBox) for the lobby's game picker; the
+ *                     picker draws it stroke-only in currentColor, so omit fill/stroke attributes.
  *   moveHelp          how to write a move, shown to agents: "SAN (Nf3) or UCI (g1f3)".
  *   moveExample       one valid opening move, for examples: "Nf3".
  *   replay(moves)     the position after the stored moves (any object; the engine never looks inside).
