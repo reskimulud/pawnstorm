@@ -1110,6 +1110,48 @@ test("MCP tool annotations describe read-only and destructive tools", async () =
   assert.equal(resign.annotations.destructiveHint, true);
 });
 
+test("MCP get_state long-polls until the revision changes", async () => {
+  const store = new MemoryStore();
+  await store.set("abcdef12", playingState("ai", "ai"));
+
+  let clock = 0;
+  let sleeps = 0;
+  const handler = createMcpHandler({
+    store,
+    waitUntil: () => {},
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+      if (++sleeps === 3) {
+        const next = await store.get("abcdef12");
+        next.rev = (next.rev || 0) + 1;
+        await store.set("abcdef12", next);
+      }
+    },
+  });
+
+  const changed = await call(handler, {
+    body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_state", arguments: { game: "abcdef12", since: 0, wait: 6 } } },
+  });
+  const out = JSON.parse(changed.json.result.content[0].text);
+  assert.equal(sleeps, 3, "it polls until the revision moves");
+  assert.equal(out.rev, 1);
+  assert.equal(out.changed, true);
+
+  const quiet = createMcpHandler({
+    store,
+    waitUntil: () => {},
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+  });
+  const same = await call(quiet, {
+    body: { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_state", arguments: { game: "abcdef12", since: 1, wait: 2 } } },
+  });
+  const sameOut = JSON.parse(same.json.result.content[0].text);
+  assert.equal(sameOut.rev, 1);
+  assert.equal(sameOut.changed, false, "it gives up after wait seconds");
+});
+
 test("webhooks reject IPv6 and private DNS targets and use manual redirects", async () => {
   const lookupPublic = async () => [{ address: "8.8.8.8", family: 4 }];
   assert.equal(await E.safeWebhook("https://[::1]/hook"), null);

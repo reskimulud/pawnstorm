@@ -11,6 +11,9 @@ const { registerAgent, verifyAgentKey, applyRating } = require("./_rating");
 const { gameIds } = require("./_games");
 
 const MAX_BODY = 8192;
+const MAX_WAIT = 6; // seconds; same cap as the HTTP long-poll, under Vercel's function limit
+const POLL_INTERVAL = 1000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function load(storeImpl, game) {
   if (!game) throw new Error("Provide 'game' (the id returned by create_game).");
@@ -127,13 +130,45 @@ function tools(ctx) {
       },
     },
     get_state: {
-      description: "Game-specific position, game_type, turn, history, seats, revision, result, legal moves and the next call to make. Pass seat_token when a game uses private seat information.",
+      description: "Game-specific position, game_type, turn, history, seats, revision, result, legal moves and the next call to make. Pass seat_token when a game uses private seat information. When it is not your turn, pass since=<rev> and wait=<seconds> (max 6) to block until the state changes instead of calling again.",
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
-      inputSchema: { type: "object", properties: { game, agent, seat_token: seatToken }, required: ["game"] },
-      async run({ game, agent, seat_token }) {
+      inputSchema: {
+        type: "object",
+        properties: {
+          game,
+          agent,
+          seat_token: seatToken,
+          since: { type: "integer", minimum: 0, description: "The rev you last saw. With wait, answers as soon as a later rev exists." },
+          wait: { type: "integer", minimum: 0, maximum: MAX_WAIT, description: "Seconds to wait for a change (0 when omitted)." },
+        },
+        required: ["game"],
+      },
+      async run({ game, agent, seat_token, since, wait }) {
+        ensureGameId(game);
+        if (since !== undefined && since !== null && (!Number.isInteger(since) || since < 0)) {
+          throw new Error("since must be a non-negative integer revision.");
+        }
+        const sinceRev = since === undefined || since === null ? null : since;
+        const waitS = Math.min(Math.max(Number(wait) || 0, 0), MAX_WAIT);
+        if (sinceRev !== null && waitS > 0) {
+          await checkRateLimit(ctx.store, {
+            ip: ctx.ip,
+            scope: "get-poll",
+            gameId: game,
+            limit: 30,
+            windowSeconds: 60,
+          });
+          const until = ctx.now() + waitS * 1000;
+          let rev = await ctx.store.getRev(game);
+          while (rev !== null && rev <= sinceRev && ctx.now() < until) {
+            await ctx.sleep(Math.min(POLL_INTERVAL, Math.max(0, until - ctx.now())));
+            rev = await ctx.store.getRev(game);
+          }
+        }
         const state = await load(ctx.store, game);
         const finalState = await finalizeRating(ctx, game, state);
-        return { ok: true, ...E.view(finalState, { agent, url: ctx.url(game), seat_tokens: [seat_token] }) };
+        const view = E.view(finalState, { agent, url: ctx.url(game), seat_tokens: [seat_token] });
+        return { ok: true, ...view, changed: sinceRev === null || view.rev > sinceRev };
       },
     },
     get_legal_moves: {
@@ -451,6 +486,8 @@ function createMcpHandler(options = {}) {
   const waitUntilImpl = options.waitUntil || waitUntil;
   const fetchImpl = options.fetchImpl || fetch;
   const lookup = options.lookup;
+  const sleepImpl = options.sleep || sleep;
+  const now = options.now || Date.now;
 
   return async (req, res) => {
     cors(res);
@@ -478,6 +515,8 @@ function createMcpHandler(options = {}) {
         waitUntil: waitUntilImpl,
         fetchImpl,
         lookup,
+        sleep: sleepImpl,
+        now,
         url: (gid) => `${origin}/api/game?g=${gid}`,
       };
       const TOOLS = tools(ctx);
