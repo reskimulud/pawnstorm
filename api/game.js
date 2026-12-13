@@ -6,7 +6,7 @@ const store = require("./_store");
 const { mutate, ConflictError } = require("./_mutation");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
-const { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating } = require("./_rating");
+const { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating, recordGameHistory } = require("./_rating");
 const { gameIds } = require("./_games");
 
 const ACTIONS = [
@@ -348,6 +348,7 @@ function createGameHandler(options = {}) {
         if (result.state.status === "finished") {
           await applyRating(storeImpl, id, result.state, now());
           result.state = await storeImpl.get(id) || result.state;
+          await recordGameHistory(storeImpl, id, result.state);
         }
         return json(res, 200, {
           ok: true, id,
@@ -389,6 +390,7 @@ function createGameHandler(options = {}) {
       if (result.state.status === "finished") {
         await applyRating(storeImpl, id, result.state, now());
         result.state = await storeImpl.get(id) || result.state;
+        await recordGameHistory(storeImpl, id, result.state);
         if (result.out.ok) await storeImpl.lobbyRemove(id, result.state.owner_key);
       }
       if (result.out.ok && ["move", "join", "new"].includes(action)) {

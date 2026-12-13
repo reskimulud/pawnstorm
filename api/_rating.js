@@ -155,4 +155,51 @@ async function applyRating(store, id, state, now = Date.now()) {
   return { applied: true, game_type: game.id, ratings: { [a]: nextA, [b]: nextB } };
 }
 
-module.exports = { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating, newRating, pairKey };
+/* Record game history for both agents. Called after applyRating (rated) or directly (casual). */
+async function recordGameHistory(store, id, state) {
+  const a = state.seats.w.agent;
+  const b = state.seats.b.agent;
+  const game = E.gameOf(state);
+  const isRated = !!state.rated && !!game.rated && !!state.rated_applied;
+  const outcome = E.outcome(state);
+  const ts = Date.now();
+  const gameId = id;
+
+  const baseEntry = {
+    game_id: gameId,
+    game_type: game.id,
+    rated: isRated,
+    ts,
+  };
+
+  if (a && b) {
+    if (outcome) {
+      const aResult = outcome.draw ? "draw" : outcome.winner === "w" ? "win" : "loss";
+      const bResult = outcome.draw ? "draw" : outcome.winner === "b" ? "win" : "loss";
+      const entryA = { ...baseEntry, opponent: b, my_color: "w", result: aResult };
+      const entryB = { ...baseEntry, opponent: a, my_color: "b", result: bResult };
+      if (isRated) {
+        const ratingA = await store.ratingFor(a, game.id);
+        const ratingB = await store.ratingFor(b, game.id);
+        const prevRatingA = ratingA - (aResult === "win" ? 1 : aResult === "loss" ? -1 : 0); // approximate, will recalc
+        const prevRatingB = ratingB - (bResult === "win" ? 1 : bResult === "loss" ? -1 : 0);
+        // Actually compute exact previous ratings from stats
+        const statsA = await store.ratingStats(a, game.id);
+        const statsB = await store.ratingStats(b, game.id);
+        // Use the newRating function in reverse to find previous rating
+        // Since we don't store previous, we'll just store current elo and compute change on read
+        entryA.elo = ratingA;
+        entryB.elo = ratingB;
+      } else {
+        entryA.elo = null;
+        entryB.elo = null;
+      }
+      await Promise.all([
+        store.recordHistory(a, entryA),
+        store.recordHistory(b, entryB),
+      ]);
+    }
+  }
+}
+
+module.exports = { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating, newRating, pairKey, recordGameHistory };

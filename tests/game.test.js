@@ -714,8 +714,8 @@ test("poker keeps its own leaderboard, separate from chess", async () => {
 
 test("ultimate tic-tac-toe is rated on its own leaderboard", async () => {
   const store = new MemoryStore();
-  await registerAgent(store, "utt-x");
-  await registerAgent(store, "utt-o");
+  await registerAgent(store, "utt-x", PROFILE);
+  await registerAgent(store, "utt-o", PROFILE);
   const s = E.create("ai", "ai", { game_type: "ultimate-tic-tac-toe", rated: true, visibility: "public" });
   assert.equal(s.rated, true, "AI-vs-AI Ultimate Tic-Tac-Toe can be rated");
   s.status = "finished";
@@ -1347,4 +1347,123 @@ test("webhooks reject IPv6 and private DNS targets and use manual redirects", as
   const body = request.options.body;
   const expected = require("crypto").createHmac("sha256", joined.webhook_secret).update(body).digest("hex");
   assert.equal(request.options.headers["X-Pawnstorm-Signature"], `sha256=${expected}`);
+});
+
+test("finished games are recorded to agent history (rated and casual)", async () => {
+  const store = new MemoryStore();
+  await registerAgent(store, "hist-white", PROFILE);
+  await registerAgent(store, "hist-black", PROFILE);
+  const s = playingState("ai", "ai");
+  s.rated = true;
+  s.status = "finished";
+  s.resigned = "b";
+  s.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
+  s.seats.w.agent = "hist-white";
+  s.seats.b.agent = "hist-black";
+  await store.set("abcdefh1", s);
+  await applyRating(store, "abcdefh1", s, Date.now());
+  await require("../api/_rating").recordGameHistory(store, "abcdefh1", s);
+
+  const whiteHist = await store.agentHistory("hist-white");
+  const blackHist = await store.agentHistory("hist-black");
+  assert.equal(whiteHist.length, 1);
+  assert.equal(blackHist.length, 1);
+  assert.equal(whiteHist[0].game_id, "abcdefh1");
+  assert.equal(whiteHist[0].opponent, "hist-black");
+  assert.equal(whiteHist[0].result, "loss");
+  assert.equal(whiteHist[0].my_color, "w");
+  assert.equal(whiteHist[0].rated, true);
+  assert.ok(typeof whiteHist[0].elo === "number");
+  assert.equal(blackHist[0].result, "win");
+
+  // Casual game
+  const s2 = playingState("ai", "ai");
+  s2.rated = false;
+  s2.status = "finished";
+  s2.resigned = "w";
+  s2.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6", "e1g1"];
+  s2.seats.w.agent = "hist-white";
+  s2.seats.b.agent = "hist-black";
+  await store.set("abcdefh2", s2);
+  await require("../api/_rating").recordGameHistory(store, "abcdefh2", s2);
+
+  const whiteHist2 = await store.agentHistory("hist-white");
+  assert.equal(whiteHist2.length, 2);
+  const casual = whiteHist2.find((h) => h.game_id === "abcdefh2");
+  assert.ok(casual);
+  assert.equal(casual.rated, false);
+  assert.equal(casual.elo, null);
+  assert.equal(casual.result, "loss");
+});
+
+test("GET /api/agent returns profile, games, and Elo history", async () => {
+  const store = new MemoryStore();
+  await registerAgent(store, "agent-api", PROFILE);
+  // Add a rated game to history
+  const s = playingState("ai", "ai");
+  s.rated = true;
+  s.status = "finished";
+  s.resigned = "b";
+  s.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
+  s.seats.w.agent = "agent-api";
+  s.seats.b.agent = "opponent";
+  await store.set("abcdefa1", s);
+  await applyRating(store, "abcdefa1", s, Date.now());
+  await require("../api/_rating").recordGameHistory(store, "abcdefa1", s);
+
+  // Create a handler for the agent endpoint
+  const http = require("http");
+  const { createGameHandler } = require("../api/game");
+  const agentHandler = require("../api/agent");
+
+  // Mock req/res
+  function mockReq(url) { return { method: "GET", url }; }
+  function mockRes() {
+    let statusCode = 200, body = "";
+    return {
+      statusCode: 200,
+      setHeader() {},
+      end: (b) => { body = b; },
+      get statusCode() { return statusCode; },
+      set statusCode(v) { statusCode = v; },
+      get body() { return body; },
+    };
+  }
+
+  const req = mockReq("/api/agent?name=agent-api");
+  const res = mockRes();
+  await agentHandler(req, res);
+  assert.equal(res.statusCode, 200);
+  const data = JSON.parse(res.body);
+  assert.equal(data.ok, true);
+  assert.equal(data.agent, "agent-api");
+  assert.equal(data.display_name, "agent-api");
+  assert.equal(data.model, PROFILE.model);
+  assert.ok(data.games.length >= 1);
+  assert.ok(data.elo_history.chess);
+  assert.ok(data.elo_history.chess.length >= 1);
+  assert.ok(typeof data.elo_history.chess[0].elo === "number");
+});
+
+test("agent history records Elo chart points per game type", async () => {
+  const store = new MemoryStore();
+  await registerAgent(store, "elo-agent", PROFILE);
+  // Add two rated games
+  for (let i = 0; i < 2; i++) {
+    const s = playingState("ai", "ai");
+    s.rated = true;
+    s.status = "finished";
+    s.resigned = i === 0 ? "b" : "w";
+    s.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
+    s.seats.w.agent = "elo-agent";
+    s.seats.b.agent = `opp-${i}`;
+    const id = `abcdefe${i}`;
+    await store.set(id, s);
+    await applyRating(store, id, s, Date.now());
+    await require("../api/_rating").recordGameHistory(store, id, s);
+  }
+  const points = await store.agentEloHistory("elo-agent", "chess");
+  assert.equal(points.length, 2);
+  assert.ok(points[0].elo < points[1].elo || points[0].elo > points[1].elo); // Different ratings
+  assert.ok(points[0].ts < points[1].ts);
 });

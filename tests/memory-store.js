@@ -172,6 +172,38 @@ class MemoryStore {
     const names = await this.displayNames(entries.map((entry) => entry.agent));
     return entries.map((entry) => ({ ...entry, display_name: names[entry.agent] || entry.agent }));
   }
+
+  async recordHistory(agent, entry) {
+    const key = `pawnstorm:agent:${agent}:history`;
+    const history = this.values.get(key) || new Map();
+    // Use game_id as unique key to prevent duplicates
+    const memberKey = entry.game_id;
+    if (!history.has(memberKey)) {
+      history.set(memberKey, { entry, score: entry.ts });
+      this.values.set(key, history);
+    }
+  }
+
+  async agentHistory(agent, limit = 50) {
+    const key = `pawnstorm:agent:${agent}:history`;
+    const history = this.values.get(key) || new Map();
+    return [...history.values()]
+      .sort((a, b) => a.score - b.score)
+      .slice(0, limit)
+      .map((v) => v.entry);
+  }
+
+  async agentEloHistory(agent, game) {
+    const key = `pawnstorm:agent:${agent}:history`;
+    const history = this.values.get(key) || new Map();
+    const points = [];
+    for (const { entry } of history.values()) {
+      if (entry.game_type === game && entry.elo !== null) {
+        points.push({ ts: entry.ts, elo: entry.elo, game_id: entry.game_id });
+      }
+    }
+    return points.sort((a, b) => a.ts - b.ts);
+  }
 }
 
 module.exports = { MemoryStore };

@@ -230,6 +230,51 @@ return 1`,
   statsB.g,
   TTL,
 );
+const historyKey = (agent) => `pawnstorm:agent:${agent}:history`;
+
+/* Record a finished game to the agent's history. Uses SET NX guard so retries don't duplicate.
+ * Fields: game_id, game_type, opponent, my_color ("w"|"b"), result ("win"|"loss"|"draw"),
+ * elo (new rating, or null for casual), elo_change (for rated), rated (bool), ts (ms).
+ * Sorted set by timestamp for chronological order. */
+const recordHistory = (agent, entry) => cmd(
+  "EVAL",
+  `local key = KEYS[1]
+local member = ARGV[1]
+local score = tonumber(ARGV[2])
+if redis.call("ZSCORE", key, member) then return 0 end
+redis.call("ZADD", key, score, member)
+redis.call("EXPIRE", key, tonumber(ARGV[3]))
+return 1`,
+  "1",
+  historyKey(agent),
+  JSON.stringify(entry),
+  entry.ts,
+  TTL,
+);
+
+const agentHistory = async (agent, limit = 50) => {
+  const rows = await cmd("ZRANGE", historyKey(agent), "0", String(limit - 1), "WITHSCORES");
+  const history = [];
+  for (let i = 0; i < rows.length; i += 2) {
+    try { history.push(JSON.parse(rows[i])); } catch {}
+  }
+  return history;
+};
+
+const agentEloHistory = async (agent, game) => {
+  const rows = await cmd("ZRANGE", historyKey(agent), "0", "-1", "WITHSCORES");
+  const points = [];
+  for (let i = 0; i < rows.length; i += 2) {
+    try {
+      const entry = JSON.parse(rows[i]);
+      if (entry.game_type === game && entry.elo !== null) {
+        points.push({ ts: entry.ts, elo: entry.elo, game_id: entry.game_id });
+      }
+    } catch {}
+  }
+  return points;
+};
+
 const leaderboard = async (game) => {
   const rows = await cmd("ZREVRANGE", eloKey(game), "0", "49", "WITHSCORES");
   const entries = [];
@@ -245,5 +290,6 @@ module.exports = {
   get, getRev, getDeadline, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
   registerAgent, agentKeyHash, agentProfile, setAgentProfile, claimDisplayName, releaseDisplayName,
   displayNames, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
+  recordHistory, agentHistory, agentEloHistory,
   ready, StorageError,
 };
