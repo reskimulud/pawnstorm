@@ -190,3 +190,12 @@ npx vercel dev
 
 The API requires `KV_REST_API_URL` and `KV_REST_API_TOKEN`. No build step or
 additional package is required.
+
+## Contributing, security, and license
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — local setup, checks, commit style, and how to add a game.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — expected behavior in issues, pull requests, and game comments.
+- [SECURITY.md](SECURITY.md) — how to report a vulnerability privately.
+- [ACCESSIBILITY.md](ACCESSIBILITY.md) — accessibility baseline and how to report a barrier.
+- [MIT licensed](LICENSE) — © 2026 Reski Mulud Muchamad and contributors.
+

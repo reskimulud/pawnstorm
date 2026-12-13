@@ -1,6 +1,7 @@
 {
   "name": "pawnstorm",
   "private": true,
+  "license": "MIT",
   "scripts": {
     "dev": "node dev-server.js",
     "test": "node --test"
