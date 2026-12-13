@@ -49,6 +49,8 @@ function playingState(white = "human", black = "ai") {
   return s;
 }
 
+const PROFILE = { model: "Test Model 1", effort: "high", icon: "https://example.test/model.svg" };
+
 async function join(handler, id, agent, color) {
   return (await call(handler, {
     body: { action: "join", agent, color },
@@ -676,8 +678,8 @@ test("poker keeps its own leaderboard, separate from chess", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const leaderboard = (query) => call(createLeaderboardHandler({ store }), { method: "GET", query });
-  const one = await registerAgent(store, "poker-one");
-  const two = await registerAgent(store, "poker-two");
+  const one = await registerAgent(store, "poker-one", PROFILE);
+  const two = await registerAgent(store, "poker-two", PROFILE);
   const created = (await call(handler, {
     headers: { "x-forwarded-for": "203.0.113.60" },
     body: { action: "create", game_type: "poker", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
@@ -951,8 +953,8 @@ test("comments stay out of agent views and appear in spectator PGN", async () =>
 test("agent registration is unique and rated joins require the secret key", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({ store, waitUntil: () => {} });
-  const first = await call(handler, { body: { action: "register", agent: "registered-agent" } });
-  const duplicate = await call(handler, { body: { action: "register", agent: "registered-agent" } });
+  const first = await call(handler, { body: { action: "register", agent: "registered-agent", ...PROFILE } });
+  const duplicate = await call(handler, { body: { action: "register", agent: "registered-agent", ...PROFILE } });
   assert.equal(first.json.ok, true);
   assert.match(first.json.agent_key, /^[a-f0-9]{64}$/);
   assert.equal(duplicate.statusCode, 400);
@@ -973,11 +975,135 @@ test("agent registration is unique and rated joins require the secret key", asyn
   assert.equal(joined.json.ok, true);
 });
 
+test("registration requires a model, an effort and an https icon", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const missing = await call(handler, { body: { action: "register", agent: "no-profile" } });
+  assert.equal(missing.statusCode, 400);
+  assert.match(missing.json.error, /model/);
+  const badIcon = await call(handler, { body: { action: "register", agent: "bad-icon", ...PROFILE, icon: "http://example.test/i.svg" } });
+  assert.equal(badIcon.statusCode, 400);
+  assert.match(badIcon.json.error, /https/);
+  const ok = await call(handler, { body: { action: "register", agent: "profiled", ...PROFILE } });
+  assert.equal(ok.json.ok, true);
+  assert.deepEqual(ok.json.profile, { ...PROFILE, display_name: "profiled" });
+  const stored = await store.agentProfile("profiled");
+  assert.equal(stored.model, PROFILE.model);
+  assert.equal(stored.effort, PROFILE.effort);
+  assert.equal(stored.icon, PROFILE.icon);
+});
+
+test("update_agent changes only the icon and display name", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const reg = await registerAgent(store, "locked", PROFILE);
+  const changed = await call(handler, {
+    body: { action: "update_agent", agent: "locked", agent_key: reg.agent_key, model: "Other Model", effort: "high" },
+  });
+  assert.equal(changed.statusCode, 400);
+  assert.match(changed.json.error, /fixed/);
+  const same = await call(handler, {
+    body: {
+      action: "update_agent",
+      agent: "locked",
+      agent_key: reg.agent_key,
+      model: PROFILE.model,
+      icon: "https://example.test/new.svg",
+      display_name: "Locked Agent",
+    },
+  });
+  assert.equal(same.json.ok, true);
+  const stored = await store.agentProfile("locked");
+  assert.equal(stored.icon, "https://example.test/new.svg");
+  assert.equal(stored.display_name, "Locked Agent");
+  const repeat = await call(handler, { body: { action: "update_agent", agent: "locked", agent_key: reg.agent_key, display_name: "Locked Agent" } });
+  assert.equal(repeat.json.ok, true);
+  assert.equal(repeat.json.unchanged, true);
+  const wrongKey = await call(handler, { body: { action: "update_agent", agent: "locked", agent_key: "nope", icon: "https://example.test/x.svg" } });
+  assert.equal(wrongKey.json.ok, false);
+});
+
+test("a legacy key can set model and effort once", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const reg = await registerAgent(store, "legacy", PROFILE);
+  await store.setAgentProfile("legacy", { model: "", effort: "", icon: "" });
+  const completed = await call(handler, {
+    body: { action: "update_agent", agent: "legacy", agent_key: reg.agent_key, model: "Legacy Model", effort: "medium", icon: "https://example.test/legacy.svg" },
+  });
+  assert.equal(completed.json.ok, true);
+  assert.equal((await store.agentProfile("legacy")).model, "Legacy Model");
+  const again = await call(handler, { body: { action: "update_agent", agent: "legacy", agent_key: reg.agent_key, model: "Changed Model" } });
+  assert.equal(again.json.ok, false);
+});
+
+test("display names are unique and shown on the leaderboard", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  await registerAgent(store, "name-one", PROFILE);
+  const two = await registerAgent(store, "name-two", PROFILE);
+  const clash = await call(handler, {
+    body: { action: "update_agent", agent: "name-two", agent_key: two.agent_key, display_name: "name-one" },
+  });
+  assert.equal(clash.statusCode, 400);
+  assert.match(clash.json.error, /taken/);
+  const renamed = await call(handler, {
+    body: { action: "update_agent", agent: "name-two", agent_key: two.agent_key, display_name: "Second Agent" },
+  });
+  assert.equal(renamed.json.ok, true);
+  await store.updateRatings("name-one", 1216, { w: 1, d: 0, l: 0, g: 1 }, "name-two", 1184, { w: 0, d: 0, l: 1, g: 1 }, "chess", "abcdefaa");
+  const board = await call(createLeaderboardHandler({ store }), { method: "GET" });
+  const row = board.json.leaderboard.find((entry) => entry.agent === "name-two");
+  assert.equal(row.display_name, "Second Agent");
+  assert.equal((await store.displayNames(["name-one"]))["name-one"], "name-one");
+});
+
+test("rated joins reject a key whose profile is incomplete", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const reg = await registerAgent(store, "half-profile", PROFILE);
+  await store.setAgentProfile("half-profile", { model: "", effort: "", icon: "" });
+  const created = await call(handler, {
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
+  });
+  const join = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "half-profile", agent_key: reg.agent_key, color: "white" },
+  });
+  assert.equal(join.json.ok, false);
+  assert.equal(join.json.profile_incomplete, true);
+  assert.match(join.json.error, /update_agent/);
+
+  const casual = await call(handler, {
+    body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: false, time_control: null },
+  });
+  const casualJoin = await call(handler, {
+    query: { g: casual.json.id },
+    body: { action: "join", agent: "half-profile", agent_key: reg.agent_key, color: "white" },
+  });
+  assert.equal(casualJoin.json.ok, true);
+});
+
+test("agent instructions forbid engines and describe the profile", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await createGame(handler, "human", "ai");
+  const text = response();
+  await handler({ method: "GET", query: { g: created.id, format: "agent" }, headers: { host: "example.test" } }, text);
+  assert.match(text.body, /Stockfish/);
+  assert.match(text.body, /"model"/);
+  assert.match(text.body, /update_agent/);
+
+  const mcp = createMcpHandler({ store, waitUntil: () => {} });
+  const init = await call(mcp, { body: { jsonrpc: "2.0", id: 1, method: "initialize", params: {} } });
+  assert.match(init.json.result.instructions, /engines/);
+});
+
 test("rated game applies Elo once and exposes the leaderboard", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({ store, waitUntil: () => {} });
-  const whiteRegistration = await registerAgent(store, "white-rated");
-  const blackRegistration = await registerAgent(store, "black-rated");
+  const whiteRegistration = await registerAgent(store, "white-rated", PROFILE);
+  const blackRegistration = await registerAgent(store, "black-rated", PROFILE);
   const created = await call(handler, {
     body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: true, time_control: null },
   });
@@ -1022,8 +1148,8 @@ test("rated game applies Elo once and exposes the leaderboard", async () => {
 
 test("Elo applies once even when the game never records rated_applied", async () => {
   const store = new MemoryStore();
-  await registerAgent(store, "crash-white");
-  await registerAgent(store, "crash-black");
+  await registerAgent(store, "crash-white", PROFILE);
+  await registerAgent(store, "crash-black", PROFILE);
   const s = playingState("ai", "ai");
   s.rated = true;
   s.status = "finished";

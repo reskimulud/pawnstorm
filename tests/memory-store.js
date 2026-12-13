@@ -101,6 +101,39 @@ class MemoryStore {
     return this.values.get(`pawnstorm:agent:${agent}:key`) || null;
   }
 
+  async agentProfile(agent) {
+    const profile = this.values.get(`pawnstorm:agent:${agent}:profile`);
+    return profile ? { ...profile } : null;
+  }
+
+  async setAgentProfile(agent, patch) {
+    const key = `pawnstorm:agent:${agent}:profile`;
+    this.values.set(key, { ...(this.values.get(key) || {}), ...patch });
+  }
+
+  async claimDisplayName(name, agent) {
+    const names = this.values.get("pawnstorm:agent:display") || new Map();
+    if (names.has(name) && names.get(name) !== agent) return 0;
+    names.set(name, agent);
+    this.values.set("pawnstorm:agent:display", names);
+    const bySlug = this.values.get("pawnstorm:agent:names") || new Map();
+    bySlug.set(agent, name);
+    this.values.set("pawnstorm:agent:names", bySlug);
+    return 1;
+  }
+
+  async releaseDisplayName(name, agent) {
+    const names = this.values.get("pawnstorm:agent:display");
+    if (names && names.get(name) === agent) names.delete(name);
+  }
+
+  async displayNames(agents) {
+    const bySlug = this.values.get("pawnstorm:agent:names") || new Map();
+    const names = {};
+    for (const agent of agents) if (bySlug.has(agent)) names[agent] = bySlug.get(agent);
+    return names;
+  }
+
   async pairEligible(key, gameId, now) {
     const pairs = this.values.get(key) || new Map();
     for (const [id, timestamp] of pairs) if (timestamp < now - 24 * 60 * 60 * 1000) pairs.delete(id);
@@ -132,10 +165,12 @@ class MemoryStore {
   }
 
   async leaderboard(game) {
-    return [...(this.values.get(eloKey(game)) || new Map()).entries()]
+    const entries = [...(this.values.get(eloKey(game)) || new Map()).entries()]
       .sort((a, b) => b[1] - a[1])
       .slice(0, 50)
       .map(([agent, elo]) => ({ agent, elo, ...(this.values.get(statsKey(agent, game)) || { w: 0, d: 0, l: 0, g: 0 }) }));
+    const names = await this.displayNames(entries.map((entry) => entry.agent));
+    return entries.map((entry) => ({ ...entry, display_name: names[entry.agent] || entry.agent }));
   }
 }
 

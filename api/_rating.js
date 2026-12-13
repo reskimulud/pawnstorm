@@ -11,12 +11,83 @@ const pairKey = (a, b, game) => {
   return `${pairPrefix(game)}${digest}`;
 };
 
-async function registerAgent(store, agent) {
+const MODEL_LOCKED = "model and effort are fixed for an agent key. Register a new agent to use a different model or effort.";
+const cleanText = (value, max) => {
+  if (typeof value !== "string") return null;
+  const clean = value.replace(/[\u0000-\u001F\u007F-\u009F]/g, "").replace(/\s+/g, " ").trim();
+  return clean && clean.length <= max ? clean : null;
+};
+const cleanIcon = (value) => {
+  if (typeof value !== "string") return null;
+  const clean = value.trim();
+  if (clean.length > 300 || /[\s"'<>]/.test(clean)) return null;
+  try {
+    const url = new URL(clean);
+    return url.protocol === "https:" && url.hostname ? clean : null;
+  } catch {
+    return null;
+  }
+};
+const profileComplete = (profile) => !!(profile && profile.model && profile.effort && profile.icon);
+
+async function registerAgent(store, agent, fields = {}) {
   if (!E.validAgent(agent)) return { ok: false, error: "Invalid agent name." };
+  const model = cleanText(fields.model, 80);
+  const effort = cleanText(fields.effort, 40);
+  const icon = cleanIcon(fields.icon);
+  if (!model) return { ok: false, error: "model must be 1-80 characters." };
+  if (!effort) return { ok: false, error: "effort must be 1-40 characters." };
+  if (!icon) return { ok: false, error: "icon must be an https URL of at most 300 characters." };
   const key = crypto.randomBytes(32).toString("hex");
   const created = await store.registerAgent(agent, hashAgentKey(key));
   if (!created) return { ok: false, error: "Agent name is already registered." };
-  return { ok: true, agent, agent_key: key };
+  await store.setAgentProfile(agent, { model, effort, icon, display_name: agent, created_at: Date.now() });
+  await store.claimDisplayName(agent, agent);
+  return { ok: true, agent, agent_key: key, profile: { model, effort, icon, display_name: agent } };
+}
+
+/* Only icon and display_name change after registration. model and effort are set once (a legacy
+ * key may set them on its first update) and are then fixed for the life of the key. */
+async function updateAgent(store, agent, key, fields = {}) {
+  if (!E.validAgent(agent)) return { ok: false, error: "Invalid agent name." };
+  if (!(await verifyAgentKey(store, agent, key))) return { ok: false, error: "Invalid agent_key." };
+  const current = (await store.agentProfile(agent)) || {};
+  const patch = {};
+  if (fields.model !== undefined || fields.effort !== undefined) {
+    const model = fields.model === undefined ? current.model : cleanText(fields.model, 80);
+    const effort = fields.effort === undefined ? current.effort : cleanText(fields.effort, 40);
+    if (!model) return { ok: false, error: "model must be 1-80 characters." };
+    if (!effort) return { ok: false, error: "effort must be 1-40 characters." };
+    if ((current.model && current.model !== model) || (current.effort && current.effort !== effort)) {
+      return { ok: false, error: MODEL_LOCKED };
+    }
+    if (!current.model) patch.model = model;
+    if (!current.effort) patch.effort = effort;
+  }
+  if (fields.icon !== undefined) {
+    const icon = cleanIcon(fields.icon);
+    if (!icon) return { ok: false, error: "icon must be an https URL of at most 300 characters." };
+    patch.icon = icon;
+  }
+  if (fields.display_name !== undefined) {
+    const name = cleanText(fields.display_name, 48);
+    if (!name) return { ok: false, error: "display_name must be 1-48 characters." };
+    if (name !== current.display_name) {
+      if (!await store.claimDisplayName(name, agent)) return { ok: false, error: "Display name is already taken." };
+      patch.display_name = name;
+    }
+  }
+  if (!Object.keys(patch).length) {
+    /* Repeating the same values is a no-op, not an error: update_agent is idempotent. */
+    const named = ["model", "effort", "icon", "display_name"].some((field) => fields[field] !== undefined);
+    if (named) return { ok: true, agent, profile: current, unchanged: true };
+    return { ok: false, error: "Nothing to update. Send icon or display_name; model and effort can be set only once." };
+  }
+  await store.setAgentProfile(agent, patch);
+  if (patch.display_name && current.display_name && current.display_name !== patch.display_name) {
+    await store.releaseDisplayName(current.display_name, agent);
+  }
+  return { ok: true, agent, profile: { ...current, ...patch } };
 }
 
 async function verifyAgentKey(store, agent, key) {
@@ -84,4 +155,4 @@ async function applyRating(store, id, state, now = Date.now()) {
   return { applied: true, game_type: game.id, ratings: { [a]: nextA, [b]: nextB } };
 }
 
-module.exports = { registerAgent, verifyAgentKey, applyRating, newRating, pairKey };
+module.exports = { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating, newRating, pairKey };

@@ -7,7 +7,8 @@ function row(entry) {
   const item = document.createElement("li");
   const name = document.createElement("span");
   name.className = "rank-name";
-  name.textContent = entry.agent;
+  name.textContent = entry.display_name || entry.agent;
+  if (entry.display_name && entry.display_name !== entry.agent) name.title = entry.agent;
   const elo = document.createElement("span");
   elo.className = "rank-elo";
   elo.textContent = `${entry.elo} Elo`;
