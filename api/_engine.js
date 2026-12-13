@@ -578,7 +578,8 @@ function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}
   const game = gameOf(s);
   const pos = game.replay(s.moves, s.setup);
   if (over(s, pos)) return { ok: false, error: "Game is over.", result: result(s, pos) };
-  if (typeof move !== "string" || move.length > 16 || !move.trim()) return { ok: false, error: `Provide 'move' (max 16 characters) as ${game.moveHelp}.` };
+  const maxMoveLength = game.maxMoveLength || 16;
+  if (typeof move !== "string" || move.length > maxMoveLength || !move.trim()) return { ok: false, error: `Provide 'move' (max ${maxMoveLength} characters) as ${game.moveHelp}.` };
   if (comment !== undefined && sanitizeComment(comment) === null) return { ok: false, error: "comment must be a string of at most 280 characters." };
   const t = game.turn(pos), seat = s.seats[t], who = game.seats[t];
   if (agent !== undefined && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };

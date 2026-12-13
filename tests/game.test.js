@@ -11,6 +11,7 @@ const { MemoryStore } = require("./memory-store");
 const { registerGame, getGame } = require("../api/_games");
 const poker = getGame("poker");
 const ultimate = getGame("ultimate-tic-tac-toe");
+const battleship = getGame("battleship");
 
 function response() {
   return {
@@ -485,13 +486,125 @@ test("unknown game types are rejected and chess is the default", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const bad = await call(handler, { body: { action: "create", game_type: "checkers" } });
   assert.equal(bad.statusCode, 400);
-  assert.deepEqual(bad.json.game_types, ["chess", "poker", "ultimate-tic-tac-toe"]);
+  assert.deepEqual(bad.json.game_types, ["chess", "poker", "ultimate-tic-tac-toe", "battleship"]);
   const created = await createGame(handler, "human", "ai");
   assert.equal(created.game_type, "chess");
   assert.deepEqual(created.seat_names, { w: "White", b: "Black" });
   const legacy = E.create("human", "ai");
   delete legacy.game_type;
   assert.equal(E.view(legacy).game_type, "chess", "states saved before game_type existed are chess");
+});
+
+test("Battleship validates fleet placement and rejects overlap", () => {
+  const pos = battleship.replay([]);
+  assert.equal(battleship.play(pos, "P:C:A1:A5"), "P:C:A1:A5");
+  assert.equal(battleship.play(pos, "P:B:J1:J4"), "P:B:J1:J4");
+  assert.equal(battleship.play(pos, "P:B:A1:A4"), null, "a ship cannot overlap another ship");
+  assert.equal(battleship.play(pos, "P:B:A1:B4"), null, "ships must be horizontal or vertical");
+  assert.equal(battleship.play(pos, "P:B:B1:B4"), "P:B:B1:B4");
+  assert.equal(battleship.play(pos, "P:R:J7:J9"), "P:R:J7:J9");
+  assert.equal(battleship.play(pos, "P:S:J9:J10"), null, "placement must match the ship length");
+});
+
+test("Battleship alternates shots, sinks ships, and ends after every ship is sunk", () => {
+  const pos = battleship.replay([]);
+  const wFleet = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "B1", "B2", "B3", "C1", "C2", "C3", "D1", "D2"];
+  const bFleet = ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "H1", "H2", "H3", "I1", "I2", "I3", "J1", "J2"];
+  const placements = [
+    "P:C:A1:A5", "P:C:F1:F5", "P:B:A6:A9", "P:B:F6:F9",
+    "P:R:B1:B3", "P:R:H1:H3", "P:S:C1:C3", "P:S:I1:I3",
+    "P:D:D1:D2", "P:D:J1:J2",
+  ];
+  for (const move of placements) assert.equal(battleship.play(pos, move), move);
+  assert.equal(pos.phase, "shooting");
+  assert.equal(pos.turn, "w");
+  for (let i = 0; i < bFleet.length; i++) {
+    assert.equal(battleship.play(pos, `S:${bFleet[i]}`), `S:${bFleet[i]}`);
+    if (i < bFleet.length - 1) assert.equal(battleship.play(pos, `S:${wFleet[i]}`), `S:${wFleet[i]}`);
+  }
+  assert.deepEqual(battleship.ending(pos), { winner: "w", result: "Player 1 sinks every ship and wins." });
+  assert.equal(battleship.history(pos).at(-1), `S:${bFleet.at(-1)}`);
+});
+
+test("Battleship reveals only each seat's own fleet and sunk opponents", () => {
+  const pos = battleship.replay([
+    "P:C:A1:A5", "P:C:F1:F5", "P:B:A6:A9", "P:B:F6:F9",
+    "P:R:B1:B3", "P:R:H1:H3", "P:S:C1:C3", "P:S:I1:I3",
+    "P:D:D1:D2", "P:D:J1:J2", "S:F1", "S:A1",
+  ]);
+  const white = battleship.view(pos, [], ["w"]);
+  const black = battleship.view(pos, [], ["b"]);
+  const spectator = battleship.view(pos, [], []);
+  assert.deepEqual(white.fleet.map((ship) => ship.code), ["C", "B", "R", "S", "D"]);
+  assert.equal(black.fleet.some((ship) => ship.code === "C"), true);
+  assert.equal(white.fleet.some((ship) => ship.cells.includes("F1")), false);
+  assert.equal(spectator.fleet, null);
+  assert.equal(spectator.own_board, null);
+  assert.deepEqual(spectator.sunk_ships, { w: [], b: [] });
+  assert.equal(Object.hasOwn(spectator.shots.w[0], "ship"), false);
+  assert.equal(spectator.shots.w[0].sunk, false);
+});
+
+test("Battleship is selectable and keeps fleets private through the game API", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    body: {
+      action: "create",
+      game_type: "battleship",
+      white: "human",
+      black: "human",
+      color_pref: "player 1",
+      visibility: "private",
+    },
+  });
+  assert.equal(created.json.ok, true, created.json.error);
+  assert.equal(created.json.game_name, "Battleship");
+  assert.equal(created.json.rated, false);
+  const id = created.json.id;
+  const p1 = created.json.seat_tokens.w;
+  const p2 = (await call(handler, {
+    query: { g: id },
+    body: { action: "join", human: true, color: "player 2" },
+  })).json;
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: p1 } });
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: p2.seat_token } });
+
+  const placements = [
+    "P:C:A1:A5", "P:C:F1:F5", "P:B:A6:A9", "P:B:F6:F9",
+    "P:R:B1:B3", "P:R:H1:H3", "P:S:C1:C3", "P:S:I1:I3",
+    "P:D:D1:D2", "P:D:J1:J2",
+  ];
+  for (let i = 0; i < placements.length; i++) {
+    const token = i % 2 === 0 ? p1 : p2.seat_token;
+    const move = await call(handler, {
+      query: { g: id },
+      body: { action: "move", seat_token: token, move: placements[i] },
+    });
+    assert.equal(move.json.ok, true, move.json.error);
+  }
+
+  const own = await call(handler, {
+    query: { g: id },
+    body: { action: "state", seat_token: p1 },
+  });
+  const spectator = await call(handler, {
+    query: { g: id },
+    body: { action: "state" },
+  });
+  assert.equal(own.json.phase, "shooting");
+  assert.deepEqual(own.json.fleet.map((ship) => ship.code), ["C", "B", "R", "S", "D"]);
+  assert.equal(own.json.own_board[0][0], "ship");
+  assert.equal(spectator.json.fleet, null);
+  assert.equal(spectator.json.own_board, null);
+
+  const shot = await call(handler, {
+    query: { g: id },
+    body: { action: "move", seat_token: p1, move: "S:F1" },
+  });
+  assert.equal(shot.json.ok, true, shot.json.error);
+  assert.equal(shot.json.shots.w[0].hit, true);
+  assert.equal(shot.json.target_board[0][5], "hit");
 });
 
 /* A poker deck that deals these hole cards and this board (the rest follows in any order). */
@@ -713,7 +826,7 @@ test("poker keeps its own leaderboard, separate from chess", async () => {
   const chess = (await leaderboard()).json;
   assert.equal(chess.game_type, "chess", "chess is the default leaderboard");
   assert.deepEqual(chess.leaderboard, [], "poker results never touch chess ratings");
-  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker", "ultimate-tic-tac-toe"]);
+  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker", "ultimate-tic-tac-toe", "battleship"]);
   assert.equal(await store.ratingFor("poker-one"), 1200, "the chess rating of a poker winner is unchanged");
   assert.equal((await leaderboard({ game: "nim" })).statusCode, 400);
 });
@@ -740,6 +853,34 @@ test("ultimate tic-tac-toe is rated on its own leaderboard", async () => {
   assert.deepEqual(utt.leaderboard.map((e) => e.agent).sort(), ["utt-o", "utt-x"]);
   assert.ok(utt.leaderboard[0].elo > 1200 && utt.leaderboard[1].elo < 1200);
   assert.deepEqual((await leaderboard({ game: "chess" })).json.leaderboard, [], "UTT results never touch chess ratings");
+});
+
+test("Battleship is rated on its own leaderboard", async () => {
+  const store = new MemoryStore();
+  await registerAgent(store, "bship-one", PROFILE);
+  await registerAgent(store, "bship-two", PROFILE);
+  const s = E.create("ai", "ai", { game_type: "battleship", rated: true, visibility: "public" });
+  s.status = "finished";
+  s.resigned = "b";
+  s.moves = [
+    "P:C:A1:A5", "P:C:F1:F5", "P:B:A6:A9", "P:B:F6:F9",
+    "P:R:B1:B3", "P:R:H1:H3", "P:S:C1:C3", "P:S:I1:I3",
+    "P:D:D1:D2", "P:D:J1:J2",
+  ];
+  s.seats.w.agent = "bship-one";
+  s.seats.b.agent = "bship-two";
+  await store.set("abcdef88", s);
+
+  const applied = await applyRating(store, "abcdef88", s, Date.now());
+  assert.equal(applied.applied, true);
+  const response = await call(createLeaderboardHandler({ store }), {
+    method: "GET",
+    query: { game: "battleship" },
+  });
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(response.json.leaderboard.map((entry) => entry.agent).sort(), ["bship-one", "bship-two"]);
+  assert.ok(response.json.leaderboard[0].elo > 1200 && response.json.leaderboard[1].elo < 1200);
+  assert.deepEqual((await call(createLeaderboardHandler({ store }), { method: "GET", query: { game: "chess" } })).json.leaderboard, []);
 });
 
 test("two agents cannot claim the same lobby seat", async () => {
