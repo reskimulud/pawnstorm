@@ -177,9 +177,12 @@ const displayNames = async (agents) => {
   agents.forEach((agent, i) => { if (rows[i]) names[agent] = rows[i]; });
   return names;
 };
+/* A game already counted for the pair stays eligible, so a retry after a crash (or a second
+ * request racing the first) is not refused by its own entry. */
 const pairEligible = (key, gameId, now) => cmd(
   "EVAL",
   `redis.call("ZREMRANGEBYSCORE", KEYS[1], "-inf", ARGV[1])
+if redis.call("ZSCORE", KEYS[1], ARGV[4]) then return 1 end
 if redis.call("ZCARD", KEYS[1]) >= tonumber(ARGV[2]) then return 0 end
 redis.call("ZADD", KEYS[1], ARGV[3], ARGV[4])
 return 1`,
@@ -201,21 +204,43 @@ const ratingFor = async (agent, game) => {
   const rating = await cmd("ZSCORE", eloKey(game), agent);
   return rating === null ? 1200 : Number(rating);
 };
-/* One EVAL applies both ratings and takes the once-only guard, so a crash between the two
- * can neither lose a result nor apply it twice. KEYS[4] lives as long as the game. */
-const updateRatings = (a, ratingA, statsA, b, ratingB, statsB, game, gameId) => cmd(
+/* Each agent keeps its last GAMES_KEPT finished games (newest first) and, per rated game, its
+ * last POINTS_KEPT Elo points. Neither expires; LTRIM keeps both bounded. One guard per game
+ * instance (room id plus start time, since a rematch reuses the room) writes them once. */
+const GAMES_KEPT = 50;
+const POINTS_KEPT = 100;
+const gamesKey = (agent) => `pawnstorm:agent:${agent}:games`;
+const eloSeriesKey = (agent, game) => `pawnstorm:agent:${agent}:elo:${game}`;
+const historyGuard = (instance) => `pawnstorm:hist:${instance}`;
+
+/* One EVAL applies both ratings, takes the once-only guard and writes both agents' history, so a
+ * crash in between can neither lose a result nor apply it twice. KEYS[4] and KEYS[5] live as
+ * long as the game. record = { instance, entryA, entryB, pointA, pointB }; without it only the
+ * ratings change. */
+const updateRatings = (a, ratingA, statsA, b, ratingB, statsB, game, gameId, record = null) => cmd(
   "EVAL",
   `if not redis.call("SET", KEYS[4], 1, "NX", "EX", tonumber(ARGV[13])) then return 0 end
 redis.call("ZADD", KEYS[1], ARGV[1], ARGV[2])
 redis.call("ZADD", KEYS[1], ARGV[3], ARGV[4])
 redis.call("HSET", KEYS[2], "w", ARGV[5], "d", ARGV[6], "l", ARGV[7], "g", ARGV[8])
 redis.call("HSET", KEYS[3], "w", ARGV[9], "d", ARGV[10], "l", ARGV[11], "g", ARGV[12])
+if ARGV[14] ~= "" and redis.call("SET", KEYS[5], 1, "NX", "EX", tonumber(ARGV[13])) then
+  for i = 6, 9 do
+    redis.call("LPUSH", KEYS[i], ARGV[i + 8])
+    redis.call("LTRIM", KEYS[i], 0, tonumber(i < 8 and ARGV[18] or ARGV[19]) - 1)
+  end
+end
 return 1`,
-  "4",
+  "9",
   eloKey(game),
   statsKey(a, game),
   statsKey(b, game),
   `pawnstorm:rated:${gameId}`,
+  historyGuard(record ? record.instance : gameId),
+  gamesKey(a),
+  gamesKey(b),
+  eloSeriesKey(a, game),
+  eloSeriesKey(b, game),
   ratingA,
   a,
   ratingB,
@@ -229,7 +254,34 @@ return 1`,
   statsB.l,
   statsB.g,
   TTL,
+  ...(record ? [record.entryA, record.entryB, record.pointA, record.pointB].map((item) => JSON.stringify(item)) : ["", "", "", ""]),
+  GAMES_KEPT,
+  POINTS_KEPT,
 );
+/* History for a game that changed no rating: a casual game, a short one, a rematch, or one past
+ * the pair limit. entries = [{ agent, entry }]. Returns 0 when this instance is already written. */
+const recordGame = (instance, entries) => cmd(
+  "EVAL",
+  `if not redis.call("SET", KEYS[1], 1, "NX", "EX", tonumber(ARGV[1])) then return 0 end
+for i = 2, #KEYS do
+  redis.call("LPUSH", KEYS[i], ARGV[i + 1])
+  redis.call("LTRIM", KEYS[i], 0, tonumber(ARGV[2]) - 1)
+end
+return 1`,
+  String(entries.length + 1),
+  historyGuard(instance),
+  ...entries.map(({ agent }) => gamesKey(agent)),
+  TTL,
+  GAMES_KEPT,
+  ...entries.map(({ entry }) => JSON.stringify(entry)),
+);
+const parseRows = (rows) => (rows || []).flatMap((row) => {
+  try { return [JSON.parse(row)]; } catch { return []; }
+});
+/* Newest first. */
+const agentGames = async (agent) => parseRows(await cmd("LRANGE", gamesKey(agent), "0", String(GAMES_KEPT - 1)));
+/* Oldest first, ready to draw. */
+const eloSeries = async (agent, game) => parseRows(await cmd("LRANGE", eloSeriesKey(agent, game), "0", String(POINTS_KEPT - 1))).reverse();
 const leaderboard = async (game) => {
   const rows = await cmd("ZREVRANGE", eloKey(game), "0", "49", "WITHSCORES");
   const entries = [];
@@ -245,5 +297,6 @@ module.exports = {
   get, getRev, getDeadline, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
   registerAgent, agentKeyHash, agentProfile, setAgentProfile, claimDisplayName, releaseDisplayName,
   displayNames, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
+  recordGame, agentGames, eloSeries,
   ready, StorageError,
 };

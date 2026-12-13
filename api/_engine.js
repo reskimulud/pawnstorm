@@ -433,6 +433,8 @@ async function join(s, { agent, color, webhook, lookup, human } = {}) {
   }
   const seatToken = issueToken(seat);
   const webhookSecret = crypto.randomBytes(32).toString("hex");
+  // The caller marks the seat verified after checking the agent_key; a new claim starts unverified.
+  delete seat.verified;
   if (human) {
     seat.type = "human";
     seat.agent = null;
@@ -486,6 +488,7 @@ function leave(s, { seat_token } = {}) {
   const seat = s.seats[color];
   if (!seat.agent && !seat.claimed) return { ok: false, error: "This seat is already empty." };
   delete seat.agent;
+  delete seat.verified;
   delete seat.webhook;
   delete seat.webhook_secret;
   delete seat.seat_token_hash;
@@ -670,6 +673,8 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
   s.draw_offer = null;
   s.draw_offers = { w: 0, b: 0 };
   s.idle_forfeit = null;
+  // A rematch is a new game in the same room; agent history tells the two apart by start time.
+  s.started_at = now;
   startClock(s, now);
   s.rev = (s.rev || 0) + 1;
   return { ok: true, seat_tokens: tokens };

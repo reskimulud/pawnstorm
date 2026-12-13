@@ -101,6 +101,40 @@ function newRating(old, opponent, score, games) {
   return Math.round(old + k * (score - expected));
 }
 
+/* A rematch reuses the room id, so one game is the room plus the time it started. */
+const gameInstance = (id, state) => `${id}:${state.started_at || state.created_at || 0}`;
+const RESULT = { 1: "win", 0.5: "draw", 0: "loss" };
+
+/* One history entry for each seat held by a registered agent: an AI seat claimed with its
+ * agent_key (every seat in a rated room is). A name typed without the key is not recorded, so
+ * nobody can play under another agent's name and fill its history. */
+function historyEntries(id, state, now = Date.now()) {
+  const outcome = E.outcome(state);
+  if (!outcome) return [];
+  const game = E.gameOf(state);
+  return ["w", "b"].flatMap((color) => {
+    const seat = state.seats[color];
+    if (seat.type !== "ai" || !E.validAgent(seat.agent) || !(seat.verified || state.rated)) return [];
+    const opponent = state.seats[color === "w" ? "b" : "w"];
+    const score = outcome.draw ? 0.5 : outcome.winner === color ? 1 : 0;
+    return [{
+      agent: seat.agent,
+      entry: {
+        id,
+        game_type: game.id,
+        color,
+        opponent: opponent.type === "ai" ? opponent.agent || null : null,
+        opponent_type: opponent.type,
+        result: RESULT[score],
+        rated: false,
+        elo: null,
+        elo_change: null,
+        finished_at: now,
+      },
+    }];
+  });
+}
+
 async function applyRating(store, id, state, now = Date.now()) {
   const a = state.seats.w.agent;
   const b = state.seats.b.agent;
@@ -139,7 +173,16 @@ async function applyRating(store, id, state, now = Date.now()) {
     nextStatsA.l++;
     nextStatsB.w++;
   }
-  if (!await store.updateRatings(a, nextA, nextStatsA, b, nextB, nextStatsB, game.id, id)) {
+  // Both seats of a rated game are AI seats held by registered agents, so both get an entry.
+  const [entryA, entryB] = historyEntries(id, state, now).map(({ entry }, i) => {
+    const [before, after] = i === 0 ? [ratingA, nextA] : [ratingB, nextB];
+    return { ...entry, rated: true, elo: after, elo_change: after - before };
+  });
+  const point = (entry) => ({ id, t: now, elo: entry.elo, d: entry.elo_change, result: entry.result });
+  const record = entryA && entryB
+    ? { instance: gameInstance(id, state), entryA, entryB, pointA: point(entryA), pointB: point(entryB) }
+    : null;
+  if (!await store.updateRatings(a, nextA, nextStatsA, b, nextB, nextStatsB, game.id, id, record)) {
     return { applied: false };
   }
   /* Mirror the flag onto the game for display. The rating is already durable; a failure here
@@ -155,4 +198,28 @@ async function applyRating(store, id, state, now = Date.now()) {
   return { applied: true, game_type: game.id, ratings: { [a]: nextA, [b]: nextB } };
 }
 
-module.exports = { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating, newRating, pairKey };
+/* History for a finished game that changed no rating. A rated game was written together with
+ * its Elo, and the shared guard makes this a no-op for it. rated_applied means exactly that, or
+ * a game rated before history existed, which must not be relabelled casual: skip both. */
+async function recordGame(store, id, state, now = Date.now()) {
+  if (state.rated_applied) return false;
+  const entries = historyEntries(id, state, now);
+  if (!entries.length) return false;
+  return !!Number(await store.recordGame(gameInstance(id, state), entries));
+}
+
+/* Run once a game is over, from every path that can see it finished: rating first, so a rated
+ * game's history carries its Elo, then history for anything the rating did not cover. Both steps
+ * are guarded in Redis, so calling this on every poll of a finished game is safe. Returns the
+ * stored state, which may now carry rated_applied. */
+async function finalizeGame(store, id, state, now = Date.now()) {
+  if (!state || E.statusOf(state) !== "finished") return state;
+  await applyRating(store, id, state, now);
+  await recordGame(store, id, state, now);
+  return await store.get(id) || state;
+}
+
+module.exports = {
+  registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating, newRating, pairKey,
+  recordGame, finalizeGame, historyEntries,
+};

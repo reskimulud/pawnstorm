@@ -6,6 +6,7 @@ const { MemoryStore } = require("./tests/memory-store");
 const { createGameHandler } = require("./api/game");
 const { createLobbyHandler } = require("./api/lobby");
 const { createLeaderboardHandler } = require("./api/leaderboard");
+const { createAgentHandler } = require("./api/agent");
 
 const PUBLIC = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT) || 3000;
@@ -14,6 +15,7 @@ const api = {
   "/api/game": createGameHandler({ store, waitUntil: () => {} }),
   "/api/lobby": createLobbyHandler({ store }),
   "/api/leaderboard": createLeaderboardHandler({ store }),
+  "/api/agent": createAgentHandler({ store }),
 };
 const TYPES = {
   ".html": "text/html; charset=utf-8",
