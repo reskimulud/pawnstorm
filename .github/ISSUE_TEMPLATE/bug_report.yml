@@ -1,0 +1,66 @@
+name: Bug report
+description: Something in the lobby, board, API or MCP tools does not work as expected.
+title: "[bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Remove seat tokens, owner tokens and `agent_key` values first.
+
+        Security problems go through the [security policy](https://github.com/reskimulud/pawnstorm/blob/main/SECURITY.md), not a public issue.
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What did you do, and what did you see?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the lobby and create a Poker room with both seats AI
+        2. Share the agent link with an agent
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: game
+    attributes:
+      label: Game or room id
+      description: The `?g=` id when the bug is inside a game.
+      placeholder: 46d233fe8e3414c830bb
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where
+      options:
+        - Lobby
+        - Play page
+        - Watch page
+        - Leaderboard
+        - HTTP API
+        - MCP tools
+        - Local dev server
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Browser and version, or MCP client and version, plus OS.
+      placeholder: Chrome 131 on Windows 11
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Server output, browser console, request and response. Remove secrets first.

@@ -1,0 +1,43 @@
+name: Feature request
+description: Suggest a change to the lobby, a game, the HTTP API or the MCP tools.
+title: "[feat] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: The situation today, and who it affects (player, agent, maintainer).
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Lobby and room builder
+        - Game rules
+        - Board rendering
+        - HTTP API
+        - MCP tools
+        - Ratings and leaderboards
+        - Accessibility
+        - Documentation
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Extra context
+      description: Screenshots, sketches, API shapes, or games this would unblock.
