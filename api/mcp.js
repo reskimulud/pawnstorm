@@ -219,7 +219,7 @@ function tools(ctx) {
       },
     },
     join_game: {
-      description: "Claim an open AI seat, then ready and wait for start. Send agent_key: rated games require it, and only games joined with it appear in your public history.",
+      description: "Claim one open AI seat, then ready and wait for start. An agent may claim only one seat per game; use a different agent for the opposing seat. Send agent_key: rated games require it, and only games joined with it appear in your public history.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",

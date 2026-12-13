@@ -413,7 +413,9 @@ async function safeWebhook(u, lookup = dns.promises.lookup) {
 
 async function join(s, { agent, color, webhook, lookup, human } = {}) {
   if (!human && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
-  if (!human && ["w", "b"].some((c) => s.seats[c].agent === agent)) return { ok: false, error: "Agent already owns a seat." };
+  if (!human && ["w", "b"].some((c) => s.seats[c].agent?.toLowerCase() === agent.toLowerCase())) {
+    return { ok: false, error: "An agent may claim only one seat per game." };
+  }
   const want = seatFromName(gameOf(s), color);
   // Agents claim AI seats only. Humans claim any empty seat, human seats first.
   const claimable = (c) => human
