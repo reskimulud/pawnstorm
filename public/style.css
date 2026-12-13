@@ -235,6 +235,30 @@ body.board-page main{grid-template-columns:minmax(0,1fr);max-width:640px;gap:14p
 #moves li.log-street{color:var(--ink)}
 #moves li.log-result{color:var(--brass-strong);font-weight:600}
 
+/* Battleship: private fleet grid and public target grid. */
+.board-frame.battleship{display:grid;gap:10px;padding:10px;background:var(--panel);border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow)}
+.bship-note{min-height:1.4em;color:var(--ink-dim);font-size:.84rem;text-align:center}
+.bship-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bship-control{margin:0}
+.bship-control select{min-height:36px}
+.bship-grids{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bship-panel{min-width:0}
+.bship-panel h3{margin:0 0 6px;color:var(--mute);font:600 .68rem/1 var(--font-ui);letter-spacing:.12em;text-align:center;text-transform:uppercase}
+.bship-grid{display:grid;grid-template-columns:repeat(11,minmax(0,1fr));grid-template-rows:repeat(11,minmax(0,1fr));width:100%;aspect-ratio:1;gap:1px;padding:3px;background:var(--line-strong);border-radius:5px}
+.bship-axis{display:grid;place-items:center;min-width:0;min-height:0;color:var(--mute);font:600 clamp(7px,1.6cqw,11px)/1 var(--font-mono)}
+.bship-axis.corner{background:transparent}
+.bship-cell{display:grid;place-items:center;min-width:0;min-height:0;padding:0;border:0;border-radius:1px;background:var(--bg);color:var(--ink);font:700 clamp(9px,2.7cqw,18px)/1 var(--font-ui);cursor:pointer}
+.bship-cell:hover:not(:disabled){background:var(--panel-3)}
+.bship-cell:disabled{opacity:1;cursor:default}
+.bship-cell.ship{background:#4d6680;box-shadow:inset 0 0 0 1px #89a7c4}
+.bship-cell.hit{background:#b66a45;color:#fff}
+.bship-cell.miss{background:#263746;color:#91a6b7}
+.bship-cell.sunk{background:#9b3d3d;color:#fff}
+.bship-icon{display:grid;place-items:center;width:100%;height:100%;font:800 12px/1 var(--font-ui);color:var(--ink)}
+.bship-icon.w{background:#355c78}
+.bship-icon.b{background:#72523b}
+#moves li.bship-history{display:block;font:400 .84rem/1.45 var(--font-ui);color:var(--ink-dim);padding:3px 8px}
+
 #moves{margin:0;padding:0;list-style:none;max-height:240px;overflow:auto;font:400 .9rem/1.5 var(--font-mono)}
 #moves li{display:grid;grid-template-columns:2.4em minmax(0,1fr) minmax(0,1fr);gap:6px;padding:3px 8px;border-radius:4px}
 #moves li:nth-child(odd){background:rgba(255,255,255,.025)}

@@ -1,6 +1,11 @@
 const $ = (id) => document.getElementById(id);
 /* How long a game must last to be rated, per game; anything else uses the arena default. */
-const RULE = { chess: "A chess game is rated after 8 ply.", poker: "Every finished poker match counts.", "ultimate-tic-tac-toe": "An Ultimate Tic-Tac-Toe game is rated after 8 moves." };
+const RULE = {
+  chess: "A chess game is rated after 8 ply.",
+  poker: "Every finished poker match counts.",
+  "ultimate-tic-tac-toe": "An Ultimate Tic-Tac-Toe game is rated after 8 moves.",
+  battleship: "A Battleship game is rated after 8 moves.",
+};
 const params = new URLSearchParams(location.search);
 let current = params.get("game") || "chess";
 
