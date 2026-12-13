@@ -99,6 +99,7 @@ module.exports = {
   name: "Ultimate Tic-Tac-Toe",
   seats: SEATS,
   rated: false,
+  icon: '<rect x="3.2" y="3.2" width="17.6" height="17.6" rx="2"/><path d="M9.1 3.2v17.6M14.9 3.2v17.6M3.2 9.1h17.6M3.2 14.9h17.6"/>',
   moveHelp: "board-cell using row-major indices 0-8 (for example 4-2); the cell selects the opponent's next board",
   moveExample: "4-4",
   replay,

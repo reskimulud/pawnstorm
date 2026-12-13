@@ -224,6 +224,7 @@ test("lobby flow creates, joins, readies, and auto starts", async () => {
   assert.equal(lobby.json.games.length, 1);
   assert.equal(lobby.json.games[0].status, "playing");
   assert.deepEqual(lobby.json.games[0].open_seats, []);
+  assert.match(lobby.json.game_types.find((t) => t.id === "chess").icon, /^</, "the lobby game picker gets its icon from the game module");
 
   const resigned = await call(handler, {
     query: { g: created.json.id },

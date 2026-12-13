@@ -52,6 +52,7 @@ module.exports = {
   name: "Chess",
   seats: SEATS,
   rated: true,
+  icon: '<circle cx="12" cy="5.2" r="3.1"/><path d="M8.4 20.4c0-4.4 1.7-6.5 3.6-7.8 1.9 1.3 3.6 3.4 3.6 7.8z"/><path d="M6.6 20.4h10.8"/>',
   moveHelp: "SAN (Nf3, O-O, e8=Q) or UCI (g1f3, e7e8q)",
   moveExample: "Nf3",
 
