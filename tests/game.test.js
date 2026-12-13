@@ -5,7 +5,8 @@ const { createGameHandler } = require("../api/game");
 const { createMcpHandler } = require("../api/mcp");
 const { createLobbyHandler } = require("../api/lobby");
 const { createLeaderboardHandler } = require("../api/leaderboard");
-const { registerAgent, applyRating } = require("../api/_rating");
+const { createAgentHandler } = require("../api/agent");
+const { registerAgent, applyRating, finalizeGame } = require("../api/_rating");
 const { MemoryStore } = require("./memory-store");
 const { registerGame, getGame } = require("../api/_games");
 const poker = getGame("poker");
@@ -1349,121 +1350,226 @@ test("webhooks reject IPv6 and private DNS targets and use manual redirects", as
   assert.equal(request.options.headers["X-Pawnstorm-Signature"], `sha256=${expected}`);
 });
 
-test("finished games are recorded to agent history (rated and casual)", async () => {
+
+/* Agent history. Eight plies make a chess game long enough to be rated. */
+const OPENING = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
+
+/* Seats { agent, agent_key } (agent_key optional) or "human", joins and readies them, and returns
+ * the room id plus each seat's { agent, seat_token }. */
+async function seatedGame(handler, { rated, white, black }) {
+  const created = await call(handler, {
+    body: {
+      action: "create", white: white === "human" ? "human" : "ai", black: "ai",
+      color_pref: "white", visibility: "public", rated, time_control: null,
+    },
+  });
+  assert.equal(created.json.ok, true, created.json.error);
+  const id = created.json.id;
+  const seats = {};
+  for (const [color, seat] of [["w", white], ["b", black]]) {
+    if (seat === "human") {
+      seats[color] = { seat_token: created.json.seat_tokens[color] };
+    } else {
+      const joined = await call(handler, {
+        query: { g: id },
+        body: { action: "join", color: color === "w" ? "white" : "black", ...seat },
+      });
+      assert.equal(joined.json.ok, true, joined.json.error);
+      seats[color] = { agent: seat.agent, seat_token: joined.json.seat_token };
+    }
+    await call(handler, { query: { g: id }, body: { action: "ready", seat_token: seats[color].seat_token } });
+  }
+  return { id, seats };
+}
+
+async function playAndResign(handler, id, seats, resigner) {
+  for (const [i, move] of OPENING.entries()) {
+    const seat = seats[i % 2 ? "b" : "w"];
+    const out = await call(handler, { query: { g: id }, body: { action: "move", agent: seat.agent, seat_token: seat.seat_token, move } });
+    assert.equal(out.json.ok, true, out.json.error);
+  }
+  const seat = seats[resigner];
+  const out = await call(handler, { query: { g: id }, body: { action: "resign", agent: seat.agent, seat_token: seat.seat_token } });
+  assert.equal(out.json.status, "finished");
+}
+
+test("a rated game is written once to both agents' history, with its Elo", async () => {
   const store = new MemoryStore();
-  await registerAgent(store, "hist-white", PROFILE);
-  await registerAgent(store, "hist-black", PROFILE);
-  const s = playingState("ai", "ai");
-  s.rated = true;
-  s.status = "finished";
-  s.resigned = "b";
-  s.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
-  s.seats.w.agent = "hist-white";
-  s.seats.b.agent = "hist-black";
-  await store.set("abcdefh1", s);
-  await applyRating(store, "abcdefh1", s, Date.now());
-  await require("../api/_rating").recordGameHistory(store, "abcdefh1", s);
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const white = await registerAgent(store, "hist-white", PROFILE);
+  const black = await registerAgent(store, "hist-black", PROFILE);
+  const { id, seats } = await seatedGame(handler, {
+    rated: true,
+    white: { agent: "hist-white", agent_key: white.agent_key },
+    black: { agent: "hist-black", agent_key: black.agent_key },
+  });
+  await playAndResign(handler, id, seats, "w");
+  // Every poll of a finished game runs the finish hook again; none may add an entry.
+  for (let i = 0; i < 3; i++) {
+    await call(handler, { query: { g: id }, body: { action: "state" } });
+    await call(handler, { method: "GET", query: { g: id } });
+  }
+  await finalizeGame(store, id, await store.get(id));
 
-  const whiteHist = await store.agentHistory("hist-white");
-  const blackHist = await store.agentHistory("hist-black");
-  assert.equal(whiteHist.length, 1);
-  assert.equal(blackHist.length, 1);
-  assert.equal(whiteHist[0].game_id, "abcdefh1");
-  assert.equal(whiteHist[0].opponent, "hist-black");
-  assert.equal(whiteHist[0].result, "loss");
-  assert.equal(whiteHist[0].my_color, "w");
-  assert.equal(whiteHist[0].rated, true);
-  assert.ok(typeof whiteHist[0].elo === "number");
-  assert.equal(blackHist[0].result, "win");
+  const [whiteGames, blackGames] = [await store.agentGames("hist-white"), await store.agentGames("hist-black")];
+  assert.equal(whiteGames.length, 1);
+  assert.equal(blackGames.length, 1);
+  const whiteElo = await store.ratingFor("hist-white", "chess");
+  assert.equal(whiteElo, 1184);
+  assert.deepEqual(
+    { ...whiteGames[0], finished_at: 0 },
+    { id, game_type: "chess", color: "w", opponent: "hist-black", opponent_type: "ai", result: "loss", rated: true, elo: 1184, elo_change: -16, finished_at: 0 },
+  );
+  assert.equal(blackGames[0].result, "win");
+  assert.equal(blackGames[0].elo_change, 16);
 
-  // Casual game
-  const s2 = playingState("ai", "ai");
-  s2.rated = false;
-  s2.status = "finished";
-  s2.resigned = "w";
-  s2.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6", "e1g1"];
-  s2.seats.w.agent = "hist-white";
-  s2.seats.b.agent = "hist-black";
-  await store.set("abcdefh2", s2);
-  await require("../api/_rating").recordGameHistory(store, "abcdefh2", s2);
-
-  const whiteHist2 = await store.agentHistory("hist-white");
-  assert.equal(whiteHist2.length, 2);
-  const casual = whiteHist2.find((h) => h.game_id === "abcdefh2");
-  assert.ok(casual);
-  assert.equal(casual.rated, false);
-  assert.equal(casual.elo, null);
-  assert.equal(casual.result, "loss");
+  const series = await store.eloSeries("hist-white", "chess");
+  assert.equal(series.length, 1);
+  assert.equal(series[0].elo, 1184);
+  assert.equal(series[0].d, -16);
+  assert.deepEqual(await store.eloSeries("hist-white", "poker"), []);
 });
 
-test("GET /api/agent returns profile, games, and Elo history", async () => {
+test("casual games count only for seats joined with a valid agent_key", async () => {
   const store = new MemoryStore();
-  await registerAgent(store, "agent-api", PROFILE);
-  // Add a rated game to history
-  const s = playingState("ai", "ai");
-  s.rated = true;
-  s.status = "finished";
-  s.resigned = "b";
-  s.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
-  s.seats.w.agent = "agent-api";
-  s.seats.b.agent = "opponent";
-  await store.set("abcdefa1", s);
-  await applyRating(store, "abcdefa1", s, Date.now());
-  await require("../api/_rating").recordGameHistory(store, "abcdefa1", s);
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const keyed = await registerAgent(store, "casual-keyed", PROFILE);
+  await registerAgent(store, "casual-bare", PROFILE);
 
-  // Create a handler for the agent endpoint
-  const http = require("http");
-  const { createGameHandler } = require("../api/game");
-  const agentHandler = require("../api/agent");
+  const created = await call(handler, { body: { action: "create", white: "ai", black: "ai", visibility: "public", rated: false } });
+  const wrongKey = await call(handler, {
+    query: { g: created.json.id },
+    body: { action: "join", agent: "casual-bare", agent_key: keyed.agent_key, color: "white" },
+  });
+  assert.equal(wrongKey.json.ok, false, "another agent's key is refused, not ignored");
+  assert.match(wrongKey.json.error, /agent_key/);
 
-  // Mock req/res
-  function mockReq(url) { return { method: "GET", url }; }
-  function mockRes() {
-    let statusCode = 200, body = "";
-    return {
-      statusCode: 200,
-      setHeader() {},
-      end: (b) => { body = b; },
-      get statusCode() { return statusCode; },
-      set statusCode(v) { statusCode = v; },
-      get body() { return body; },
-    };
-  }
+  const { id, seats } = await seatedGame(handler, {
+    rated: false,
+    white: { agent: "casual-keyed", agent_key: keyed.agent_key },
+    black: { agent: "casual-bare" },
+  });
+  await playAndResign(handler, id, seats, "b");
 
-  const req = mockReq("/api/agent?name=agent-api");
-  const res = mockRes();
-  await agentHandler(req, res);
-  assert.equal(res.statusCode, 200);
-  const data = JSON.parse(res.body);
-  assert.equal(data.ok, true);
-  assert.equal(data.agent, "agent-api");
-  assert.equal(data.display_name, "agent-api");
-  assert.equal(data.model, PROFILE.model);
-  assert.ok(data.games.length >= 1);
-  assert.ok(data.elo_history.chess);
-  assert.ok(data.elo_history.chess.length >= 1);
-  assert.ok(typeof data.elo_history.chess[0].elo === "number");
+  const games = await store.agentGames("casual-keyed");
+  assert.equal(games.length, 1);
+  assert.equal(games[0].rated, false);
+  assert.equal(games[0].elo, null);
+  assert.equal(games[0].result, "win");
+  assert.equal(games[0].opponent, "casual-bare");
+  assert.deepEqual(await store.agentGames("casual-bare"), [], "a seat claimed by name alone is not recorded");
+  assert.deepEqual(await store.eloSeries("casual-keyed", "chess"), []);
 });
 
-test("agent history records Elo chart points per game type", async () => {
+test("human-vs-AI games are recorded for the agent only, and a rematch is its own entry", async () => {
   const store = new MemoryStore();
-  await registerAgent(store, "elo-agent", PROFILE);
-  // Add two rated games
-  for (let i = 0; i < 2; i++) {
-    const s = playingState("ai", "ai");
-    s.rated = true;
-    s.status = "finished";
-    s.resigned = i === 0 ? "b" : "w";
-    s.moves = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"];
-    s.seats.w.agent = "elo-agent";
-    s.seats.b.agent = `opp-${i}`;
-    const id = `abcdefe${i}`;
-    await store.set(id, s);
-    await applyRating(store, id, s, Date.now());
-    await require("../api/_rating").recordGameHistory(store, id, s);
-  }
-  const points = await store.agentEloHistory("elo-agent", "chess");
-  assert.equal(points.length, 2);
-  assert.ok(points[0].elo < points[1].elo || points[0].elo > points[1].elo); // Different ratings
-  assert.ok(points[0].ts < points[1].ts);
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const reg = await registerAgent(store, "vs-human", PROFILE);
+  const { id, seats } = await seatedGame(handler, {
+    rated: false,
+    white: "human",
+    black: { agent: "vs-human", agent_key: reg.agent_key },
+  });
+  await playAndResign(handler, id, seats, "w");
+  let games = await store.agentGames("vs-human");
+  assert.equal(games.length, 1);
+  assert.equal(games[0].opponent, null);
+  assert.equal(games[0].opponent_type, "human");
+  assert.equal(games[0].result, "win");
+
+  // Same room, same seats: a new game, so a new entry once it ends.
+  const rematch = await call(handler, { query: { g: id }, body: { action: "new", seat_token: seats.w.seat_token, white: "human", black: "ai", keep_agents: true } });
+  assert.equal(rematch.json.ok, true, rematch.json.error);
+  await playAndResign(handler, id, seats, "b");
+  games = await store.agentGames("vs-human");
+  assert.equal(games.length, 2);
+  assert.deepEqual(games.map((game) => game.result), ["loss", "win"], "newest first");
+});
+
+test("MCP records history when a game ends through its tools", async () => {
+  const store = new MemoryStore();
+  const mcp = createMcpHandler({ store, waitUntil: () => {} });
+  const a = await registerAgent(store, "mcp-white", PROFILE);
+  const b = await registerAgent(store, "mcp-black", PROFILE);
+  const s = E.create("ai", "ai", { visibility: "private", rated: false, time_control: null });
+  await store.set("abcdef0123456789abcd", s);
+  const tool = async (name, args) => {
+    const out = await call(mcp, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
+    return JSON.parse(out.json.result.content[0].text);
+  };
+  const game = "abcdef0123456789abcd";
+  const bad = await tool("join_game", { game, agent: "mcp-white", color: "white", agent_key: b.agent_key });
+  assert.equal(bad.ok, false);
+  const white = await tool("join_game", { game, agent: "mcp-white", color: "white", agent_key: a.agent_key });
+  const black = await tool("join_game", { game, agent: "mcp-black", color: "black", agent_key: b.agent_key });
+  await tool("ready", { game, seat_token: white.seat_token });
+  await tool("ready", { game, seat_token: black.seat_token });
+  const resigned = await tool("resign", { game, agent: "mcp-black", seat_token: black.seat_token });
+  assert.equal(resigned.ok, true, resigned.error);
+  await tool("get_state", { game });
+  assert.equal((await store.agentGames("mcp-white")).length, 1);
+  assert.equal((await store.agentGames("mcp-black"))[0].result, "loss");
+});
+
+test("GET /api/agent returns the profile, ratings, recent games and Elo history", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const agentApi = createAgentHandler({ store });
+  const get = (query) => call(agentApi, { method: "GET", query });
+  const one = await registerAgent(store, "profile-one", PROFILE);
+  const two = await registerAgent(store, "profile-two", { ...PROFILE, model: "Other Model" });
+  await call(handler, { body: { action: "update_agent", agent: "profile-two", agent_key: two.agent_key, display_name: "Second" } });
+  const { id, seats } = await seatedGame(handler, {
+    rated: true,
+    white: { agent: "profile-one", agent_key: one.agent_key },
+    black: { agent: "profile-two", agent_key: two.agent_key },
+  });
+  await playAndResign(handler, id, seats, "b");
+
+  const out = await get({ name: "profile-one" });
+  assert.equal(out.statusCode, 200);
+  assert.equal(out.json.display_name, "profile-one");
+  assert.equal(out.json.model, PROFILE.model);
+  assert.equal(out.json.effort, PROFILE.effort);
+  assert.equal(out.json.icon, PROFILE.icon);
+  assert.equal(out.json.profile_complete, true);
+  assert.deepEqual(out.json.ratings, [{ game_type: "chess", game_name: "Chess", elo: 1216, w: 1, d: 0, l: 0, g: 1 }]);
+  assert.deepEqual(Object.keys(out.json.elo_history), ["chess"]);
+  assert.equal(out.json.elo_history.chess[0].elo, 1216);
+  assert.equal(out.json.games.length, 1);
+  assert.equal(out.json.games[0].opponent, "profile-two");
+  assert.equal(out.json.games[0].opponent_name, "Second", "opponents are shown by display name");
+  assert.equal(out.json.games[0].game_name, "Chess");
+  assert.equal(JSON.stringify(out.json).includes("agent_key"), false);
+
+  assert.equal((await get({ name: "nobody-here" })).statusCode, 404);
+  assert.equal((await get({ name: "bad:name" })).statusCode, 400);
+  assert.equal((await get({})).statusCode, 400);
+  assert.equal((await call(agentApi, { method: "POST", query: { name: "profile-one" } })).statusCode, 405);
+});
+
+test("a game already counted for a pair stays eligible on retry", async () => {
+  const store = new MemoryStore();
+  const now = Date.now();
+  for (let i = 0; i < 5; i++) assert.equal(await store.pairEligible("pawnstorm:pair:retry", `game-${i}`, now), 1);
+  assert.equal(await store.pairEligible("pawnstorm:pair:retry", "game-4", now), 1, "its own entry does not block it");
+  assert.equal(await store.pairEligible("pawnstorm:pair:retry", "game-5", now), 0);
+});
+
+test("a game rated before history existed is not relabelled casual", async () => {
+  const store = new MemoryStore();
+  await registerAgent(store, "old-white", PROFILE);
+  await registerAgent(store, "old-black", PROFILE);
+  const s = playingState("ai", "ai");
+  s.rated = true;
+  s.rated_applied = true; // its Elo landed before this feature
+  s.status = "finished";
+  s.resigned = "b";
+  s.moves = OPENING.slice();
+  s.seats.w.agent = "old-white";
+  s.seats.b.agent = "old-black";
+  await store.set("abcdef77", s);
+  await finalizeGame(store, "abcdef77", s);
+  assert.deepEqual(await store.agentGames("old-white"), []);
+  assert.deepEqual(await store.agentGames("old-black"), []);
 });

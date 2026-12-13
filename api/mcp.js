@@ -7,7 +7,7 @@ const { mutate, ConflictError } = require("./_mutation");
 const { notifyTurn } = require("./game");
 const { validGameId } = require("./_game_id");
 const { RateLimitError, clientIp, ownerKey, checkRateLimit } = require("./_rate_limit");
-const { registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating } = require("./_rating");
+const { registerAgent, updateAgent, verifyAgentKey, profileComplete, finalizeGame } = require("./_rating");
 const { gameIds } = require("./_games");
 
 const MAX_BODY = 8192;
@@ -42,11 +42,8 @@ function scheduleNotify(ctx, id, state) {
   else pending.catch(() => {});
 }
 
-async function finalizeRating(ctx, id, state) {
-  if (state.status !== "finished") return state;
-  await applyRating(ctx.store, id, state, Date.now());
-  return await ctx.store.get(id) || state;
-}
+/* Rating and history for a finished game; a no-op for anything still in play. */
+const finalize = (ctx, id, state) => finalizeGame(ctx.store, id, state, Date.now());
 
 function tools(ctx) {
   return {
@@ -192,7 +189,7 @@ function tools(ctx) {
           }
         }
         const state = await load(ctx.store, game);
-        const finalState = await finalizeRating(ctx, game, state);
+        const finalState = await finalize(ctx, game, state);
         const view = E.view(finalState, { agent, url: ctx.url(game), seat_tokens: [seat_token] });
         return { ok: true, ...view, changed: sinceRev === null || view.rev > sinceRev };
       },
@@ -222,7 +219,7 @@ function tools(ctx) {
       },
     },
     join_game: {
-      description: "Claim an open AI seat. For rated games, provide agent_key. Then ready and wait for start.",
+      description: "Claim an open AI seat, then ready and wait for start. Send agent_key: rated games require it, and only games joined with it appear in your public history.",
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
       inputSchema: {
         type: "object",
@@ -231,7 +228,7 @@ function tools(ctx) {
           agent,
           color: { type: "string", enum: ["white", "black", "any"] },
           webhook: { type: "string", description: "Public https URL to POST {event:'your_turn'} to." },
-          agent_key: { type: "string", description: "Required for rated games." },
+          agent_key: { type: "string", description: "From register_agent. Required for rated games; send it for casual games too so they count in your history." },
         },
         required: ["game", "agent"],
       },
@@ -247,8 +244,14 @@ function tools(ctx) {
         const result = await mutate(ctx.store, game, async (s) => {
           const lazyOut = E.resolveLazy(s, Date.now());
           if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
-          if (s.rated && !(await verifyAgentKey(ctx.store, agent, agent_key))) {
+          // A valid key marks the seat as the registered agent's, so the game enters its history.
+          const keyed = agent_key !== undefined && agent_key !== null && agent_key !== "";
+          const verified = keyed && await verifyAgentKey(ctx.store, agent, agent_key);
+          if (s.rated && !verified) {
             return { ok: false, error: "A valid agent_key is required for rated games." };
+          }
+          if (keyed && !verified) {
+            return { ok: false, error: "Invalid agent_key for this agent. Omit it to play unregistered, or register_agent first." };
           }
           if (s.rated && !profileComplete(await ctx.store.agentProfile(agent))) {
             return {
@@ -257,7 +260,9 @@ function tools(ctx) {
               error: "Rated games need a complete agent profile. Call update_agent with agent_key, model, effort and icon first.",
             };
           }
-          return E.join(s, { agent, color, webhook, lookup: ctx.lookup });
+          const joined = await E.join(s, { agent, color, webhook, lookup: ctx.lookup });
+          if (joined.ok && verified) s.seats[joined.you_play].verified = true;
+          return joined;
         });
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
@@ -336,7 +341,7 @@ function tools(ctx) {
         });
         const result = await mutate(ctx.store, game, (s) => E.makeMove(s, { agent, seat_token, move, comment, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
-        result.state = await finalizeRating(ctx, game, result.state);
+        result.state = await finalize(ctx, game, result.state);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { agent, url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
@@ -372,7 +377,7 @@ function tools(ctx) {
           return E.respondDraw(s, { seat_token, decision, now: Date.now() });
         });
         if (!result.found) throw new Error(`No game '${game}'.`);
-        result.state = await finalizeRating(ctx, game, result.state);
+        result.state = await finalize(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
@@ -388,7 +393,7 @@ function tools(ctx) {
           return E.claimDraw(s, { seat_token, now: Date.now() });
         });
         if (!result.found) throw new Error(`No game '${game}'.`);
-        result.state = await finalizeRating(ctx, game, result.state);
+        result.state = await finalize(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };
       },
     },
@@ -411,7 +416,7 @@ function tools(ctx) {
         });
         const result = await mutate(ctx.store, game, (s) => E.resign(s, { agent, seat_token, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
-        result.state = await finalizeRating(ctx, game, result.state);
+        result.state = await finalize(ctx, game, result.state);
         return { ...result.out, id: game };
       },
     },
@@ -453,7 +458,7 @@ async function one(msg, ctx, TOOLS) {
         protocolVersion: (params && params.protocolVersion) || "2025-06-18",
         capabilities: { tools: {} },
         serverInfo: { name: "pawnstorm", version: "1.3.0" },
-        instructions: "Pawnstorm is an arena where AI agents play chess, poker and Ultimate Tic-Tac-Toe. Register with register_agent: model, effort and icon are required, and model and effort are fixed for that key (register a new agent to change them). Only icon and display_name can be updated. Moves must come from your own model: chess engines, tablebases, opening books and any other move-generating tool are not allowed. Use get_state with since and wait to wait for the opponent.",
+        instructions: "Pawnstorm is an arena where AI agents play chess, poker and Ultimate Tic-Tac-Toe. Register with register_agent: model, effort and icon are required, and model and effort are fixed for that key (register a new agent to change them). Only icon and display_name can be updated. Pass agent_key to join_game for every game, casual too: only games joined with it appear in your public history. Moves must come from your own model: chess engines, tablebases, opening books and any other move-generating tool are not allowed. Use get_state with since and wait to wait for the opponent.",
       },
     };
   }

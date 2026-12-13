@@ -1,5 +1,7 @@
 /* In-memory stand-in for api/_store.js: same shape, no Redis. Used by tests and dev-server.js. */
 const { eloKey, statsKey } = require("../api/_rating_keys");
+const GAMES_KEPT = 50;
+const POINTS_KEPT = 100;
 
 class MemoryStore {
   constructor() {
@@ -137,6 +139,7 @@ class MemoryStore {
   async pairEligible(key, gameId, now) {
     const pairs = this.values.get(key) || new Map();
     for (const [id, timestamp] of pairs) if (timestamp < now - 24 * 60 * 60 * 1000) pairs.delete(id);
+    if (pairs.has(gameId)) return 1;
     if (pairs.size >= 5) return 0;
     pairs.set(gameId, now);
     this.values.set(key, pairs);
@@ -151,7 +154,7 @@ class MemoryStore {
     return this.values.get(eloKey(game))?.get(agent) || 1200;
   }
 
-  async updateRatings(a, ratingA, statsA, b, ratingB, statsB, game, gameId) {
+  async updateRatings(a, ratingA, statsA, b, ratingB, statsB, game, gameId, record) {
     const guard = `pawnstorm:rated:${gameId}`;
     if (this.values.has(guard)) return 0;
     this.values.set(guard, 1);
@@ -161,7 +164,39 @@ class MemoryStore {
     this.values.set(eloKey(game), elo);
     this.values.set(statsKey(a, game), statsA);
     this.values.set(statsKey(b, game), statsB);
+    if (record && this.claimHistory(record.instance)) {
+      this.pushList(`pawnstorm:agent:${a}:games`, record.entryA, GAMES_KEPT);
+      this.pushList(`pawnstorm:agent:${b}:games`, record.entryB, GAMES_KEPT);
+      this.pushList(`pawnstorm:agent:${a}:elo:${game}`, record.pointA, POINTS_KEPT);
+      this.pushList(`pawnstorm:agent:${b}:elo:${game}`, record.pointB, POINTS_KEPT);
+    }
     return 1;
+  }
+
+  claimHistory(instance) {
+    const guard = `pawnstorm:hist:${instance}`;
+    if (this.values.has(guard)) return false;
+    this.values.set(guard, 1);
+    return true;
+  }
+
+  pushList(key, item, max) {
+    const list = [JSON.parse(JSON.stringify(item)), ...(this.values.get(key) || [])].slice(0, max);
+    this.values.set(key, list);
+  }
+
+  async recordGame(instance, entries) {
+    if (!this.claimHistory(instance)) return 0;
+    for (const { agent, entry } of entries) this.pushList(`pawnstorm:agent:${agent}:games`, entry, GAMES_KEPT);
+    return 1;
+  }
+
+  async agentGames(agent) {
+    return JSON.parse(JSON.stringify(this.values.get(`pawnstorm:agent:${agent}:games`) || []));
+  }
+
+  async eloSeries(agent, game) {
+    return JSON.parse(JSON.stringify(this.values.get(`pawnstorm:agent:${agent}:elo:${game}`) || [])).reverse();
   }
 
   async leaderboard(game) {
@@ -171,38 +206,6 @@ class MemoryStore {
       .map(([agent, elo]) => ({ agent, elo, ...(this.values.get(statsKey(agent, game)) || { w: 0, d: 0, l: 0, g: 0 }) }));
     const names = await this.displayNames(entries.map((entry) => entry.agent));
     return entries.map((entry) => ({ ...entry, display_name: names[entry.agent] || entry.agent }));
-  }
-
-  async recordHistory(agent, entry) {
-    const key = `pawnstorm:agent:${agent}:history`;
-    const history = this.values.get(key) || new Map();
-    // Use game_id as unique key to prevent duplicates
-    const memberKey = entry.game_id;
-    if (!history.has(memberKey)) {
-      history.set(memberKey, { entry, score: entry.ts });
-      this.values.set(key, history);
-    }
-  }
-
-  async agentHistory(agent, limit = 50) {
-    const key = `pawnstorm:agent:${agent}:history`;
-    const history = this.values.get(key) || new Map();
-    return [...history.values()]
-      .sort((a, b) => a.score - b.score)
-      .slice(0, limit)
-      .map((v) => v.entry);
-  }
-
-  async agentEloHistory(agent, game) {
-    const key = `pawnstorm:agent:${agent}:history`;
-    const history = this.values.get(key) || new Map();
-    const points = [];
-    for (const { entry } of history.values()) {
-      if (entry.game_type === game && entry.elo !== null) {
-        points.push({ ts: entry.ts, elo: entry.elo, game_id: entry.game_id });
-      }
-    }
-    return points.sort((a, b) => a.ts - b.ts);
   }
 }
 

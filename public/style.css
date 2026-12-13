@@ -393,40 +393,73 @@ button.btn-primary.copied{background:var(--ok);border-color:var(--ok);color:#062
   *,*::before,*::after{transition:none !important;animation:none !important;scroll-behavior:auto !important}
 }
 
-/* Agent dialog */
-.agent-dialog{border:0;border-radius:var(--radius);background:var(--panel);box-shadow:var(--shadow);max-width:420px;width:90vw;padding:0;overflow:hidden}
-.agent-dialog::backdrop{background:rgba(14,20,27,.7)}
-.agent-dialog form{display:flex;flex-direction:column;gap:0}
-.agent-dialog header{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line)}
-.agent-dialog .agent-icon{width:40px;height:40px;border-radius:8px;object-fit:cover;background:var(--panel-2)}
-.agent-dialog .agent-display-name{font:600 1rem/1 var(--font-ui)}
-.agent-dialog .agent-slug{font-size:.72rem;color:var(--mute);text-transform:lowercase}
-.agent-dialog .close-btn{margin-left:auto;min-width:32px;min-height:32px;padding:0;border:1px solid var(--line);border-radius:6px;background:var(--panel-2);color:var(--ink-dim);font-size:1.2rem;line-height:1}
-.agent-dialog .close-btn:hover{background:var(--panel-3);border-color:var(--brass);color:var(--ink)}
-.agent-dialog section{padding:12px 16px;border-bottom:1px solid var(--line)}
-.agent-dialog section:last-child{border-bottom:0}
-.agent-dialog h4{margin:0 0 8px;font:600 .72rem/1 var(--font-ui);letter-spacing:.15em;text-transform:uppercase;color:var(--mute)}
-.agent-info{display:flex;flex-direction:column;gap:6px}
-.agent-info .info-row{display:flex;align-items:baseline;gap:8px}
-.agent-info .label{min-width:80px;font:600 .7rem/1 var(--font-ui);color:var(--mute);text-transform:uppercase;letter-spacing:.05em}
-.agent-elo .elo-tabs{display:flex;gap:4px;padding:4px;margin-bottom:8px;background:var(--bg);border:1px solid var(--line);border-radius:999px}
-.agent-elo .elo-tabs button{min-height:28px;padding:0 12px;border:0;border-radius:999px;background:transparent;color:var(--ink-dim);font:600 .78rem/1 var(--font-ui);cursor:pointer}
-.agent-elo .elo-tabs button[aria-selected="true"]{background:var(--brass);color:var(--brass-ink)}
-.agent-elo .elo-chart{display:flex;justify-content:center;background:var(--bg);border:1px solid var(--line);border-radius:var(--radius-sm)}
-.games-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:4px}
-.games-list li{display:grid;grid-template-columns:2.2rem minmax(0,1fr) auto auto auto auto;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--panel-2);font-size:.78rem}
-.game-result{font:600 .8rem/1 var(--font-mono);text-align:center}
+/* ---------- Agent profile dialog (leaderboard) ---------- */
+button.rank-name{display:block;min-height:0;padding:0;border:0;background:none;color:var(--ink);font:600 .9rem/1.3 var(--font-ui);text-align:left;justify-content:flex-start;max-width:100%}
+button.rank-name:hover{background:none;color:var(--brass-strong);text-decoration:underline;text-underline-offset:3px}
+.rank-list li{cursor:pointer}
+.rank-list li:hover{border-color:var(--line-strong);background:var(--panel-3)}
+.agent-dialog{width:min(560px,calc(100vw - 24px));max-height:calc(100dvh - 32px);padding:0;overflow:auto;border:1px solid var(--line-strong);border-radius:var(--radius);background:var(--panel);color:var(--ink);box-shadow:0 30px 60px -20px rgba(0,0,0,.85)}
+.agent-dialog::backdrop{background:rgba(8,12,17,.72)}
+.agent-head{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+.agent-avatar{position:relative;display:grid;place-items:center;width:48px;height:48px;flex:none;overflow:hidden;border:1px solid var(--line-strong);border-radius:12px;background:var(--panel-3);color:var(--brass);font:600 1.2rem/1 var(--font-display)}
+.agent-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:6px;background:var(--panel-2)}
+.agent-id{min-width:0;flex:1}
+.agent-id h2{margin:0;font:400 1.3rem/1.2 var(--font-display);overflow-wrap:anywhere}
+.agent-slug{margin:2px 0 0;font:500 .78rem/1.2 var(--font-mono);color:var(--mute);overflow-wrap:anywhere}
+.agent-head form{align-self:flex-start}
+.dialog-close{width:36px;padding:0;font-size:.95rem}
+.agent-status{margin:0;padding:10px 16px 0}
+.agent-status:empty{display:none}
+.agent-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0;padding:14px 16px}
+.agent-facts div{min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--panel-2)}
+.agent-facts dt{font:600 .66rem/1 var(--font-ui);letter-spacing:.12em;text-transform:uppercase;color:var(--mute)}
+.agent-facts dd{margin:6px 0 0;font-size:.88rem;font-weight:600;overflow-wrap:anywhere}
+.agent-section{padding:0 16px 16px}
+.agent-section h3{margin:4px 0 10px;font:600 .72rem/1 var(--font-ui);letter-spacing:.15em;text-transform:uppercase;color:var(--mute)}
+.agent-section>.btn-sm{margin-top:8px;width:100%}
+.rating-cards{display:flex;flex-direction:column;gap:10px}
+.rating-card{padding:12px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--panel-2)}
+.rating-head{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+.rating-head h4{margin:0;font-size:.95rem}
+.rating-elo{font:600 1.05rem/1 var(--font-mono);color:var(--brass)}
+.rating-record{margin:4px 0 8px;font-size:.78rem;color:var(--mute)}
+.elo-chart{position:relative;margin:0}
+.elo-chart figcaption{margin-top:2px}
+.elo-svg{display:block;max-width:100%;height:auto;border-radius:6px;touch-action:pan-y}
+.elo-svg:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.elo-svg .grid{stroke:var(--line);stroke-width:1}
+.elo-svg .grid.base{stroke-dasharray:3 4}
+.elo-svg .axis{fill:var(--mute);font:500 11px var(--font-mono)}
+.elo-svg .line{fill:none;stroke:var(--brass);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.elo-svg .end,.elo-svg .active{fill:var(--brass);stroke:var(--panel-2);stroke-width:2}
+.elo-svg .cross{stroke:var(--ink-dim);stroke-width:1;opacity:.55}
+.elo-svg .hit{fill:transparent;cursor:crosshair}
+.chart-tip{position:absolute;z-index:1;display:flex;flex-direction:column;gap:2px;padding:7px 9px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--bg);box-shadow:var(--shadow);font-size:.76rem;color:var(--ink-dim);white-space:nowrap;pointer-events:none;transform:translate(-50%,calc(-100% - 10px))}
+.chart-tip.below{transform:translate(-50%,12px)}
+.chart-tip strong{font:600 .9rem/1.2 var(--font-mono);color:var(--ink)}
+.chart-tip .tip-meta{color:var(--mute);font-size:.7rem}
+.game-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}
+.game-row{display:grid;grid-template-columns:3.6rem minmax(0,1fr) auto;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--panel-2)}
+.game-result{padding:4px 0;border:1px solid currentColor;border-radius:999px;font:600 .7rem/1 var(--font-ui);text-align:center;letter-spacing:.04em}
 .game-result.win{color:var(--ok)}
 .game-result.loss{color:var(--danger)}
 .game-result.draw{color:var(--mute)}
-.game-opponent{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.game-type{font-size:.68rem;color:var(--mute);text-transform:capitalize}
-.game-elo{font:600 .72rem/1 var(--font-mono);color:var(--brass);white-space:nowrap}
-.rated-badge{font-size:.6rem;padding:2px 6px;border-radius:4px;background:rgba(227,182,79,.12);color:var(--brass);border:1px solid rgba(227,182,79,.3)}
-.casual-badge{font-size:.6rem;padding:2px 6px;border-radius:4px;background:rgba(147,165,182,.12);color:var(--mute);border:1px solid rgba(147,165,182,.3)}
-.game-date{font-size:.68rem;color:var(--mute);white-space:nowrap}
-
-@media(max-width:480px){
-  .games-list li{grid-template-columns:2rem minmax(0,1fr) auto auto;gap:6px;font-size:.72rem}
-  .game-type,.game-date{display:none}
+.game-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.game-opponent{font-size:.86rem;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+a.game-opponent{color:var(--ink);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px}
+a.game-opponent:hover{color:var(--brass-strong);text-decoration-color:currentColor}
+.game-meta{font-size:.72rem;color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.game-elo{display:flex;align-items:baseline;gap:6px;font:600 .82rem/1 var(--font-mono);white-space:nowrap}
+.game-delta{font:600 .74rem/1 var(--font-mono)}
+.game-delta.up{color:var(--ok)}
+.game-delta.down{color:var(--danger)}
+.game-badge{padding:3px 7px;border:1px solid var(--line-strong);border-radius:999px;font:600 .66rem/1 var(--font-ui);letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}
+@media(max-width:520px){
+  .agent-facts{grid-template-columns:minmax(0,1fr)}
+  .agent-facts div{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+  .agent-facts dd{margin:0;text-align:right}
+  .game-row{grid-template-columns:3.2rem minmax(0,1fr) auto;gap:8px}
+}
+@media(pointer:coarse){
+  .dialog-close{width:44px}
 }
