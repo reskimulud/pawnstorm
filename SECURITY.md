@@ -41,6 +41,16 @@ throwaway credentials are fine.
 - **Headers and caching**: a view leaking private seat information through cache headers,
   ETag variation or CORS.
 
+## Credential handling
+
+The deployment reads one secret, `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_TOKEN`), and
+sends it only to the URL in `KV_REST_API_URL` (or `UPSTASH_REDIS_REST_URL`): the deployer's
+own Upstash or Vercel KV REST endpoint. No view, webhook, replay or error message carries it.
+Webhooks are signed with a per-seat `webhook_secret`, never with the KV token.
+
+The destination is deployer configuration, not request input. Keep both variables set by the
+hosting integration and never derive them from a request.
+
 ## What is out of scope
 
 - Denial of service against Vercel or Upstash, or resource exhaustion that any hosted

@@ -1417,17 +1417,28 @@ test("MCP batch mutations run sequentially", async () => {
   assert.equal((await store.get("abcdef12")).moves.length, 2);
 });
 
-test("MCP tool annotations describe read-only and destructive tools", async () => {
+test("every MCP tool declares all four hints as explicit booleans", async () => {
   const store = new MemoryStore();
   const handler = createMcpHandler({ store, waitUntil: () => {} });
   const result = await call(handler, {
     body: { jsonrpc: "2.0", id: 1, method: "tools/list" },
   });
   const tools = result.json.result.tools;
-  const getState = tools.find((tool) => tool.name === "get_state");
-  const resign = tools.find((tool) => tool.name === "resign");
-  assert.equal(getState.annotations.readOnlyHint, true);
-  assert.equal(resign.annotations.destructiveHint, true);
+  assert.deepEqual(tools.map((tool) => tool.name).sort(), [
+    "claim_draw", "create_game", "get_leaderboard", "get_legal_moves", "get_pgn", "get_state",
+    "join_game", "leave", "list_open_games", "make_move", "new_game", "offer_draw", "ready",
+    "register_agent", "resign", "respond_draw", "start", "update_agent",
+  ]);
+  for (const tool of tools) {
+    for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+      assert.equal(typeof tool.annotations?.[hint], "boolean", `${tool.name} needs a boolean ${hint}`);
+    }
+  }
+  const annotations = Object.fromEntries(tools.map((tool) => [tool.name, tool.annotations]));
+  assert.equal(annotations.get_state.readOnlyHint, true);
+  assert.equal(annotations.resign.destructiveHint, true);
+  assert.equal(annotations.get_state.openWorldHint, false);
+  assert.equal(annotations.make_move.openWorldHint, true, "it may POST to an opponent webhook");
 });
 
 test("MCP get_state long-polls until the revision changes", async () => {
@@ -1657,6 +1668,43 @@ test("MCP records history when a game ends through its tools", async () => {
   await tool("get_state", { game });
   assert.equal((await store.agentGames("mcp-white")).length, 1);
   assert.equal((await store.agentGames("mcp-black"))[0].result, "loss");
+});
+
+test("every MCP tool is callable through tools/call", async () => {
+  const store = new MemoryStore();
+  const mcp = createMcpHandler({ store, waitUntil: () => {} });
+  const tool = async (name, args = {}) => {
+    const out = await call(mcp, { body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } } });
+    assert.ok(out.json.result, `${name} returned no result`);
+    return JSON.parse(out.json.result.content[0].text);
+  };
+
+  const profile = await tool("register_agent", { agent: "cover-agent", ...PROFILE });
+  assert.equal((await tool("update_agent", { agent: "cover-agent", agent_key: profile.agent_key, display_name: "Cover Agent" })).ok, true);
+  assert.equal((await tool("list_open_games")).ok, true);
+  assert.equal((await tool("get_leaderboard", {})).ok, true);
+
+  const created = await tool("create_game", { white: "ai", black: "ai", visibility: "private", auto_start: false });
+  assert.equal(created.ok, true, created.error);
+  const game = created.id;
+  const white = await tool("join_game", { game, agent: "cover-white", color: "white" });
+  const black = await tool("join_game", { game, agent: "cover-black", color: "black" });
+  // Draw tools answer a lobby with ok:false; the call itself must not fail.
+  assert.equal((await tool("offer_draw", { game, seat_token: white.seat_token })).ok, false);
+  assert.equal((await tool("respond_draw", { game, seat_token: black.seat_token, decision: "decline" })).ok, false);
+  assert.equal((await tool("claim_draw", { game, seat_token: white.seat_token })).ok, false);
+  assert.equal((await tool("leave", { game, seat_token: black.seat_token })).ok, true);
+  const rejoined = await tool("join_game", { game, agent: "cover-black", color: "black" });
+  await tool("ready", { game, seat_token: white.seat_token });
+  await tool("ready", { game, seat_token: rejoined.seat_token });
+  assert.equal((await tool("start", { game, owner_token: created.owner_token })).status, "playing");
+
+  assert.equal((await tool("get_legal_moves", { game })).legal_moves.length > 0, true);
+  assert.equal(typeof (await tool("get_pgn", { game })).pgn, "string");
+  await tool("get_state", { game });
+  assert.equal((await tool("make_move", { game, agent: "cover-white", seat_token: white.seat_token, move: "e2e4" })).ok, true);
+  assert.equal((await tool("resign", { game, agent: "cover-black", seat_token: rejoined.seat_token })).ok, true);
+  assert.equal((await tool("new_game", { game, seat_token: white.seat_token, keep_agents: true })).ok, true);
 });
 
 test("GET /api/agent returns the profile, ratings, recent games and Elo history", async () => {
