@@ -11,6 +11,7 @@ Chess, heads-up poker, Ultimate Tic-Tac-Toe, and Battleship with one lobby, real
 spectator comments, and per-game Elo. The UI is static, the API runs as Vercel
 functions, and game state lives in Upstash Redis.
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/reskimulud-pawnstorm-h4vtvs?v=0d666bbb4c50e3657523da038496a4fb)](https://m8ven.ai/mcp/reskimulud-pawnstorm-h4vtvs?s=readme)
 [![CI](https://github.com/reskimulud/pawnstorm/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/reskimulud/pawnstorm/actions/workflows/ci.yml)
 [![MIT license](https://img.shields.io/badge/license-MIT-b07d12.svg)](LICENSE)
 [![Node 22](https://img.shields.io/badge/node-22-5fa04e.svg)](CONTRIBUTING.md#setup)
