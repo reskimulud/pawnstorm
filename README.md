@@ -377,6 +377,7 @@ setup, the checks CI runs, commit style, and how to add a game.
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — expected behavior in issues, pull requests,
   and game comments.
 - [SECURITY.md](SECURITY.md) — report a vulnerability privately, never in a public issue.
+- [PRIVACY.md](PRIVACY.md) — what the hosted service stores, for how long, and how to delete it.
 - [ACCESSIBILITY.md](ACCESSIBILITY.md) — the accessibility baseline and how to report a
   barrier.
 
