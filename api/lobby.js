@@ -4,6 +4,7 @@ const { seatOpen, gameOf } = require("./_engine");
 const { gameIds, getGame } = require("./_games");
 
 const LOBBY_MAX_AGE = 30 * 60 * 1000;
+const HISTORY_SHOWN = 10;
 
 function cors(res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -67,7 +68,12 @@ function createLobbyHandler(options = {}) {
         const game = getGame(id);
         return { id, name: game.name, seats: { ...game.seats }, rated: !!game.rated, icon: game.icon || null };
       });
-      return json(res, 200, { ok: true, game_types, games: games.slice(0, 50) });
+      // Recorded games of public rooms, newest first. A private room keeps its record for its own link only.
+      const history = (await storeImpl.replayList(40))
+        .filter((entry) => entry.visibility === "public")
+        .slice(0, HISTORY_SHOWN)
+        .map(({ instance, visibility, ...entry }) => ({ ...entry, age_s: Math.max(0, Math.floor((now() - entry.finished_at) / 1000)) }));
+      return json(res, 200, { ok: true, game_types, games: games.slice(0, 50), history });
     } catch (e) {
       console.error(e);
       return json(res, 500, { ok: false, error: "storage error" });

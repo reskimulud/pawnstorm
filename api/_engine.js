@@ -250,9 +250,12 @@ function next(v, s, agent, url) {
 
 /* viewers / seat_tokens: the seats whose hidden information (poker hole cards) this view may show.
  * An agent name alone never unlocks it; a seat_token does. */
-function view(s, { agent, url, now = Date.now(), spectator = false, viewers = [], seat_tokens = [] } = {}) {
+function view(s, { agent, url, now = Date.now(), spectator = false, viewers = [], seat_tokens = [], frame = null } = {}) {
   const game = gameOf(s);
-  const pos = game.replay(s.moves, s.setup), done = over(s, pos);
+  /* frame: { pos, over } is a replay frame. The caller already has the position and knows whether the
+   * game is over there, so the rules are not run again, and nothing that only a live seat needs
+   * (legal moves, draw claims) is worked out. */
+  const pos = frame ? frame.pos : game.replay(s.moves, s.setup), done = frame ? frame.over : over(s, pos);
   const N = game.seats;
   const history = game.history ? game.history(pos) : s.moves.slice();
   const turn = game.turn(pos);
@@ -268,23 +271,24 @@ function view(s, { agent, url, now = Date.now(), spectator = false, viewers = []
     seat_names: { w: N.w, b: N.b },
     visibility: s.visibility || "public",
     rated: !!s.rated,
+    record_history: !!(s.record_history || s.rated),
     time_control: s.time_control || null,
     clock: clockView(s, now),
     draw_offer: s.draw_offer ? { from: s.draw_offer.from, to: other(s.draw_offer.from), expires_at: s.draw_offer.offered_at + 60000 } : null,
     allows_draws: game.draws !== false,
-    draw_claim: playing && game.draws !== false && game.claimableDraw ? game.claimableDraw(pos, s.moves) : null,
+    draw_claim: !frame && playing && game.draws !== false && game.claimableDraw ? game.claimableDraw(pos, s.moves) : null,
     idle_forfeit_at: s.idle_started_at ? s.idle_started_at + IDLE_FORFEIT_MS : null,
     created_at: s.created_at || null,
     ...board,
     turn, turn_name: N[turn],
-    game_over: done, result: result(s, pos),
+    game_over: done, result: frame && !done ? null : result(s, pos),
     ply: history.length, history, history_pairs: pairs(history),
     seats: { w: brief(s.seats.w), b: brief(s.seats.b) },
     you_play, you_are: you_play ? N[you_play] : null,
     my_turn: !!you_play && you_play === turn && !done,
     to_move: agentOf(s, turn),
     last_move: last ? lastMove(s, last) : null,
-    legal_moves: done ? [] : game.legalMoves(pos),
+    legal_moves: done || frame ? [] : game.legalMoves(pos),
     ...(spectator && !agent ? { comments: s.comments || {} } : {}),
   };
   v.next = next(v, s, agent, url);
@@ -309,6 +313,62 @@ function pgnWithHeaders(s, { comments = false } = {}) {
   });
 }
 
+/* What a recorded game keeps once it is over: everything view() needs to draw it again, and none of
+ * the secrets (seat token hashes, webhooks, owner tokens). setup stays because poker deals its
+ * hands from it; no view ever shows it. */
+function replayRecord(s) {
+  const seat = (color) => {
+    const held = s.seats[color];
+    return { type: held.type, agent: held.agent || null, ready: true, claimed: seatTaken(held), ...(held.verified ? { verified: true } : {}) };
+  };
+  return {
+    rev: s.rev || 0,
+    status: "finished",
+    game_type: gameOf(s).id,
+    ...(s.setup ? { setup: s.setup } : {}),
+    visibility: s.visibility || "public",
+    rated: !!s.rated,
+    record_history: true,
+    time_control: s.time_control || null,
+    created_at: s.created_at || null,
+    started_at: s.started_at || s.created_at || null,
+    moves: s.moves.slice(),
+    comments: { ...(s.comments || {}) },
+    resigned: s.resigned || null,
+    timed_out: s.timed_out || null,
+    idle_forfeit: s.idle_forfeit || null,
+    result: s.result || null,
+    seats: { w: seat("w"), b: seat("b") },
+  };
+}
+
+/* Fields that only matter while a game is live, or that repeat in every frame of a replay. */
+const FRAME_DROP = ["legal_moves", "next", "history_pairs", "draw_offer", "draw_claim", "clock", "idle_forfeit_at", "comments", "pgn"];
+
+/* The position after each stored move, as spectators see it: frames[0] is the start of play (the
+ * wait for players to be ready is not part of it) and frames[moves.length] is the final position
+ * with its result. Only a finished game has frames. */
+function replayFrames(s) {
+  if (statusOf(s) !== "finished") return null;
+  const game = gameOf(s);
+  const total = s.moves.length;
+  /* A game may build every position in one pass (chess does); otherwise each frame replays its moves. */
+  const snapshots = game.snapshots ? game.snapshots(s.moves, s.setup) : null;
+  const frames = [];
+  for (let k = 0; k <= total; k++) {
+    const last = k === total;
+    const part = last
+      ? { ...s, clock: null, draw_offer: null }
+      : { ...s, moves: s.moves.slice(0, k), status: "playing", resigned: null, result: null, timed_out: null, idle_forfeit: null, clock: null, draw_offer: null };
+    // The last frame always uses the real position: the result of the game is read from it.
+    const pos = !last && snapshots ? snapshots[k] : game.replay(part.moves, s.setup);
+    const v = view(part, { frame: { pos, over: last } });
+    for (const key of FRAME_DROP) delete v[key];
+    frames.push(v);
+  }
+  return frames;
+}
+
 /* white/black are the seat types ("human" | "ai") of the first and second seat, whatever the game
  * calls them. options.game_type picks the game (chess when omitted). */
 const create = (white = "human", black = "ai", options = {}) => {
@@ -322,14 +382,17 @@ const create = (white = "human", black = "ai", options = {}) => {
     ? game.defaultTimeControl || { base_ms: 600000, inc_ms: 5000 }
     : null;
   const timeControl = options.time_control === undefined ? defaultControl : normalizeTimeControl(options.time_control);
+  // Elo only ever applies between two registered agents, so a room with a human seat is always casual.
+  const rated = allAi && !!game.rated && (options.rated === undefined ? visibility === "public" : !!options.rated);
   const s = {
     rev: 0,
     status: "lobby",
     game_type: game.id,
     ...(game.setup ? { setup: game.setup() } : {}),
     visibility,
-    // Elo only ever applies between two registered agents, so a room with a human seat is always casual.
-    rated: allAi && !!game.rated && (options.rated === undefined ? visibility === "public" : !!options.rated),
+    rated,
+    // A rated game is always recorded; any other room opts in.
+    record_history: rated || options.record_history === true,
     time_control: timeControl,
     auto_start: options.auto_start !== false,
     created_at: options.now || Date.now(),
@@ -685,7 +748,7 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
 
 module.exports = {
   create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw, seatsFor, build,
-  makeMove, resign, newGame, pgnWithHeaders,
+  makeMove, resign, newGame, pgnWithHeaders, replayRecord, replayFrames,
   safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome, seatOpen,
   resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME, validGameType, gameOf,
 };

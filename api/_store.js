@@ -275,9 +275,49 @@ return 1`,
   GAMES_KEPT,
   ...entries.map(({ entry }) => JSON.stringify(entry)),
 );
+/* Recorded games. A room's state expires after 7 days and a rematch overwrites it, so a game whose
+ * room opted into recording is copied here when it ends: one record per game instance (room id
+ * plus start time) and an index of the newest REPLAYS_KEPT summaries for the lobby. Neither
+ * expires; trimming the index removes the record it points to. */
+const REPLAYS_KEPT = 200;
+const REPLAY_INDEX = "pawnstorm:replays";
+const replayKey = (instance) => `pawnstorm:replay:${instance}`;
+const trimReplays = async () => {
+  const over = Number(await cmd("ZCARD", REPLAY_INDEX)) - REPLAYS_KEPT;
+  if (over <= 0) return;
+  const stale = await cmd("ZRANGE", REPLAY_INDEX, "0", String(over - 1));
+  await cmd("ZREMRANGEBYRANK", REPLAY_INDEX, "0", String(over - 1));
+  for (const member of stale || []) {
+    try {
+      const { instance } = JSON.parse(member);
+      if (instance) await cmd("DEL", replayKey(instance));
+    } catch { /* an unreadable index row has nothing to delete */ }
+  }
+};
+/* Returns 0 when this instance is already saved, so every path that sees a finished game may call it. */
+const saveReplay = async (instance, record, summary) => {
+  const saved = await cmd(
+    "EVAL",
+    `if not redis.call("SET", KEYS[1], ARGV[1], "NX") then return 0 end
+redis.call("ZADD", KEYS[2], ARGV[2], ARGV[3])
+return 1`,
+    "2",
+    replayKey(instance),
+    REPLAY_INDEX,
+    JSON.stringify(record),
+    summary.finished_at,
+    JSON.stringify(summary),
+  );
+  if (Number(saved)) await trimReplays();
+  return saved;
+};
+const getReplay = async (instance) => JSON.parse((await cmd("GET", replayKey(instance))) || "null");
+
 const parseRows = (rows) => (rows || []).flatMap((row) => {
   try { return [JSON.parse(row)]; } catch { return []; }
 });
+/* Summaries of recorded games, newest first. */
+const replayList = async (count = 20) => parseRows(await cmd("ZREVRANGE", REPLAY_INDEX, "0", String(count - 1)));
 /* Newest first. */
 const agentGames = async (agent) => parseRows(await cmd("LRANGE", gamesKey(agent), "0", String(GAMES_KEPT - 1)));
 /* Oldest first, ready to draw. */
@@ -297,6 +337,6 @@ module.exports = {
   get, getRev, getDeadline, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
   registerAgent, agentKeyHash, agentProfile, setAgentProfile, claimDisplayName, releaseDisplayName,
   displayNames, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
-  recordGame, agentGames, eloSeries,
+  recordGame, agentGames, eloSeries, saveReplay, getReplay, replayList,
   ready, StorageError,
 };

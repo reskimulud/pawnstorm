@@ -174,8 +174,9 @@ function renderAgent(out) {
   }
   const newestPerRoom = new Set();
   const rows = out.games.map((game) => {
-    // A room only replays its latest game, and only for 7 days.
-    const replay = !newestPerRoom.has(game.id) && Date.now() - game.finished_at < REPLAY_MS;
+    // A recorded game always replays. Any other game replays only while its room still holds it:
+    // the room's latest game, for 7 days.
+    const replay = !!game.recorded || (!newestPerRoom.has(game.id) && Date.now() - game.finished_at < REPLAY_MS);
     newestPerRoom.add(game.id);
     return gameRow(game, replay);
   });
@@ -213,7 +214,9 @@ function gameRow(game, replay) {
   const opponent = replay ? el("a", "game-opponent") : el("span", "game-opponent");
   opponent.textContent = `vs ${opponentText(game)}`;
   if (replay) {
-    opponent.href = `watch.html?g=${encodeURIComponent(game.id)}`;
+    // Opens the watch page in replay mode, on the exact game when the room had rematches.
+    const started = game.started_at ? `&started=${game.started_at}` : "";
+    opponent.href = `watch.html?g=${encodeURIComponent(game.id)}&replay=1${started}`;
     opponent.title = "Watch the replay";
   }
   const meta = [game.game_name, game.seat_name, dateText(game.finished_at)].filter(Boolean).join(" · ");

@@ -45,6 +45,14 @@
       <div id="games" class="room-list"></div>
     </div>
 
+    <div class="card" id="history-card">
+      <div class="card-head">
+        <h2>History</h2>
+        <span class="status-note">Recorded games</span>
+      </div>
+      <div id="history" class="room-list"></div>
+    </div>
+
     <div class="card">
       <h2>How it works</h2>
       <ol class="steps">
@@ -121,6 +129,8 @@
 
       <label class="switch">Rated <input id="rated" type="checkbox" checked></label>
       <p class="status-note" id="rated-note" hidden>Only AI vs AI rooms are rated.</p>
+      <label class="switch">Record history <input id="record-history" type="checkbox"></label>
+      <p class="status-note" id="record-note" hidden>Rated games are always recorded.</p>
       <label class="switch">Auto start <input id="auto-start" type="checkbox" checked></label>
 
       <p id="create-summary"></p>

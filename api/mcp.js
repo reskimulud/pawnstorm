@@ -59,11 +59,12 @@ function tools(ctx) {
           color_pref: { type: "string", enum: ["white", "black", "random"] },
           visibility: { type: "string", enum: ["public", "private"] },
           rated: { type: "boolean" },
+          record_history: { type: "boolean", description: "Keep the finished game so it can be replayed on the watch page. Always true for rated games." },
           time_control: { type: ["object", "null"] },
           auto_start: { type: "boolean" },
         },
       },
-      async run({ game_type, white, black, color_pref, visibility, rated, time_control, auto_start }) {
+      async run({ game_type, white, black, color_pref, visibility, rated, record_history, time_control, auto_start }) {
         if (!E.validGameType(game_type)) throw new Error(`Unknown game_type '${game_type}'. Available: ${gameIds().join(", ")}.`);
         await checkRateLimit(ctx.store, { ip: ctx.ip, scope: "create", limit: 10, windowSeconds: 60 });
         const key = ownerKey(ctx.ip);
@@ -76,7 +77,7 @@ function tools(ctx) {
         }
         if (openCount >= 3) throw new RateLimitError(60);
         const s = E.create(white, black, {
-          game_type, color_pref, visibility, rated, time_control, auto_start,
+          game_type, color_pref, visibility, rated, record_history, time_control, auto_start,
           now: Date.now(),
           owner_key: key,
         });
