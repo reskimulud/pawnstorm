@@ -30,7 +30,8 @@
       else if (canMove) note.textContent = "Choose a column to drop your disc.";
       else note.textContent = `${S.seat_names?.[S.turn] || "Opponent"} to move.`;
 
-      const grid = S?.board || Array.from({ length: ROWS }, () => Array(COLUMNS.length).fill(null));
+      const raw = S?.board;
+      const grid = Array.isArray(raw) ? raw : Array.from({ length: ROWS }, () => Array(COLUMNS.length).fill(null));
       const columns = [];
       for (let col = 0; col < COLUMNS.length; col++) {
         const discs = grid.map((row) => row[col]).filter(Boolean);
