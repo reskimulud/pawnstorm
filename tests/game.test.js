@@ -302,6 +302,24 @@ test("one device can hold both human seats", async () => {
   assert.equal(E.makeMove(s, { seat_token: tokens.b, move: "e5" }).ok, true);
 });
 
+test("a move from the other seat says 'Not your turn' instead of naming the opponent", async () => {
+  const s = E.create("ai", "ai");
+  const white = await E.join(s, { agent: "white-ai", color: "white" });
+  const black = await E.join(s, { agent: "black-ai", color: "black" });
+  assert.equal(E.ready(s, { seat_token: white.seat_token }).ok, true);
+  assert.equal(E.ready(s, { seat_token: black.seat_token }).started, true);
+
+  const early = E.makeMove(s, { agent: "black-ai", seat_token: black.seat_token, move: "e2e4" });
+  assert.equal(early.ok, false, "black cannot move while white is to move");
+  assert.equal(early.error, "Not your turn. White is to move.");
+  assert.equal(early.error.includes("black"), false, "the error never tells the caller to act for the opponent");
+
+  assert.equal(E.makeMove(s, { agent: "white-ai", seat_token: white.seat_token, move: "e2e4" }).ok, true);
+  const late = E.makeMove(s, { agent: "white-ai", seat_token: white.seat_token, move: "d2d4" });
+  assert.equal(late.ok, false, "white cannot move twice");
+  assert.equal(late.error, "Not your turn. Black is to move.");
+});
+
 test("the creator always gets a human seat", () => {
   for (let i = 0; i < 40; i++) {
     assert.deepEqual(Object.keys(E.issuedTokens(E.create("human", "ai"))), ["w"]);
