@@ -646,6 +646,9 @@ function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}
   if (comment !== undefined && sanitizeComment(comment) === null) return { ok: false, error: "comment must be a string of at most 280 characters." };
   const t = game.turn(pos), seat = s.seats[t], who = game.seats[t];
   if (agent !== undefined && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
+  // A caller holding the other seat's token is just out of turn; never suggest taking the opponent's seat.
+  const waiting = ["w", "b"].some((c) => c !== t && validSeatToken(s.seats[c], seat_token));
+  if (waiting) return { ok: false, error: `Not your turn. ${who} is to move.` };
   if (seat.type === "ai" && (!agent || seat.agent !== agent)) return { ok: false, error: `${who} belongs to agent '${seat.agent || "no one"}'. Provide the owning agent name.` };
   if (!validSeatToken(seat, seat_token)) return { ok: false, error: "Invalid or missing seat_token for this seat." };
   const played = game.play(pos, move);

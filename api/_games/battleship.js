@@ -232,9 +232,9 @@ function history(pos) {
 
 function describe(v) {
   const lines = [
-    "Battleship: 10x10. Place the Carrier (5), Battleship (4), Cruiser (3), Submarine (3), and Destroyer (2), then fire alternating shots.",
+    "Battleship: 10x10. Place your fleet one ship per turn, then fire alternating shots. Sink all five enemy ships to win.",
     `Phase: ${v.phase}. To move: ${v.turn_name}.`,
-    "Placement: P:<ship>:<start>:<end>, for example P:C:A1:A5. Ships may touch but may not overlap.",
+    "Placement: P:<ship>:<start>:<end>, for example P:C:A1:A5 (one ship per turn; the opponent places one before your next). Ships may touch but may not overlap.",
     "Shot: S:<coordinate>, for example S:E7.",
   ];
   if (v.own_board) {
