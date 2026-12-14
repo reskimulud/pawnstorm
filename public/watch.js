@@ -1,6 +1,11 @@
 /* Spectator page: read-only board, clocks, moves with comments, and the game record. */
 const { $ } = Arena;
-const GID = new URLSearchParams(location.search).get("g");
+const PARAMS = new URLSearchParams(location.search);
+const GID = PARAMS.get("g");
+/* ?replay=1 steps through a finished game; &started=<ms> picks one game of a room that had rematches. */
+const WANT_REPLAY = PARAMS.has("replay");
+const REPLAY_STEP_MS = 1000;
+let replay = null; // { frames, comments, index, timer } while a replay is on screen
 let S = null, flipped = false, flipChosen = false, clockAnchor = 0, ratings = new Map();
 let game = null, board = null;
 
@@ -32,12 +37,88 @@ function render() {
   board?.render(S, { flipped, canMove: () => false });
   $("status").textContent = statusText();
   $("flip").setAttribute("aria-pressed", String(flipped));
-  $("pgn").hidden = !game?.recordLabel;
+  // The PGN endpoint serves the room's current game, which may no longer be the one being replayed.
+  $("pgn").hidden = !game?.recordLabel || !!replay;
+  $("replay-link").hidden = !!replay || !S.game_over;
+  $("replay-link").href = `watch.html?g=${encodeURIComponent(GID)}&replay=1`;
   if (game?.recordLabel && !$("pgn").classList.contains("copied")) $("pgn").querySelector(".label").textContent = `Copy ${game.recordLabel}`;
   Arena.renderPlayers(S, game, describeSeat);
   Arena.renderClocks(S, clockAnchor);
   Arena.renderMoves($("moves"), S, game);
   Arena.fitBoard();
+}
+
+/* ---------- Replay ---------- */
+
+const ICON_PLAY = "M7 4l13 8-13 8z";
+const ICON_PAUSE = "M8 4v16M16 4v16";
+
+function showFrame(index) {
+  replay.index = index;
+  // Each frame gets its own revision so the board drops any selection from the one before.
+  S = { ...replay.frames[index], rev: index, comments: replay.comments };
+  clockAnchor = Date.now();
+  loadRatings(S.game_type);
+  if (!flipChosen) flipped = S.seats.b.type === "human" && S.seats.w.type !== "human";
+  render();
+  const last = replay.frames.length - 1;
+  $("replay-progress").textContent = index === 0 ? `Start of play · ${last} moves` : `Move ${index} of ${last}`;
+}
+
+function syncReplayControls() {
+  const playing = replay.timer !== null;
+  const atEnd = replay.index >= replay.frames.length - 1;
+  $("replay-toggle").querySelector(".label").textContent = playing ? "Pause" : atEnd ? "Play again" : "Play";
+  $("replay-icon").setAttribute("d", playing ? ICON_PAUSE : ICON_PLAY);
+  $("replay-toggle").setAttribute("aria-pressed", String(playing));
+}
+
+function pauseReplay() {
+  clearInterval(replay.timer);
+  replay.timer = null;
+  syncReplayControls();
+}
+
+function playReplay() {
+  clearInterval(replay.timer);
+  replay.timer = setInterval(() => {
+    showFrame(replay.index + 1);
+    if (replay.index >= replay.frames.length - 1) pauseReplay();
+  }, REPLAY_STEP_MS);
+  syncReplayControls();
+}
+
+$("replay-toggle").onclick = () => {
+  if (replay.timer !== null) return pauseReplay();
+  if (replay.index >= replay.frames.length - 1) showFrame(0);
+  playReplay();
+};
+$("replay-restart").onclick = () => {
+  showFrame(0);
+  playReplay();
+};
+
+/* Returns true when the page is now a replay (or says why there is none), false to fall back to the
+ * live view. Only a finished game replays; a game still in play is shown live. */
+async function startReplay() {
+  const started = PARAMS.get("started");
+  const r = await fetch(`/api/game?g=${encodeURIComponent(GID)}&replay=1${started ? `&started=${encodeURIComponent(started)}` : ""}`);
+  const out = await r.json();
+  if (r.status === 409 && out.not_finished) {
+    $("mode-text").textContent = "Spectating, read only. The replay opens once the game has finished.";
+    return false;
+  }
+  if (!out.ok || !out.frames?.length) {
+    $("status").textContent = out.error || "Could not load the replay.";
+    return true;
+  }
+  replay = { frames: out.frames, comments: out.comments || {}, index: 0, timer: null };
+  document.body.classList.add("replay-mode");
+  $("replay-card").hidden = false;
+  $("mode-text").textContent = "Replay, read only";
+  showFrame(0);
+  playReplay();
+  return true;
 }
 
 async function pull() {
@@ -97,6 +178,14 @@ $("pgn").onclick = async () => {
   }
   $("play-link").href = `play.html?g=${GID}`;
   setInterval(() => Arena.renderClocks(S, clockAnchor), 250);
+  if (WANT_REPLAY) {
+    try {
+      if (await startReplay()) return;
+    } catch (e) {
+      $("status").textContent = e.message;
+      return;
+    }
+  }
   for (;;) {
     try {
       await pull();

@@ -31,6 +31,10 @@
  *   claimableDraw(pos, moves) name of a draw a player may claim now ("threefold repetition"), or null.
  *   canWin(pos, color)        false if color cannot win even when the opponent's clock runs out.
  *   history(pos)              the moves played, as shown in history (defaults to the stored moves).
+ *   snapshots(moves, setup)   every position from the start to the end of the moves (moves.length + 1
+ *                             entries), built in one pass. Replays use it instead of calling replay()
+ *                             once per position. Each entry only has to answer turn(), history() and
+ *                             view(); the last one is never used, the real position is.
  *   record(pos, info)         a downloadable game record (PGN for chess). info: { players: { w, b },
  *                             verdict: { winner, draw } or null, timeControl, comments }.
  *

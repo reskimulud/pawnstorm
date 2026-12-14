@@ -1503,11 +1503,11 @@ const OPENING = ["e2e4", "e7e5", "g1f3", "b8c6", "f1b5", "a7a6", "b5a4", "g8f6"]
 
 /* Seats { agent, agent_key } (agent_key optional) or "human", joins and readies them, and returns
  * the room id plus each seat's { agent, seat_token }. */
-async function seatedGame(handler, { rated, white, black }) {
+async function seatedGame(handler, { rated, record_history, white, black }) {
   const created = await call(handler, {
     body: {
       action: "create", white: white === "human" ? "human" : "ai", black: "ai",
-      color_pref: "white", visibility: "public", rated, time_control: null,
+      color_pref: "white", visibility: "public", rated, record_history, time_control: null,
     },
   });
   assert.equal(created.json.ok, true, created.json.error);
@@ -1564,9 +1564,10 @@ test("a rated game is written once to both agents' history, with its Elo", async
   const whiteElo = await store.ratingFor("hist-white", "chess");
   assert.equal(whiteElo, 1184);
   assert.deepEqual(
-    { ...whiteGames[0], finished_at: 0 },
-    { id, game_type: "chess", color: "w", opponent: "hist-black", opponent_type: "ai", result: "loss", rated: true, elo: 1184, elo_change: -16, finished_at: 0 },
+    { ...whiteGames[0], finished_at: 0, started_at: 0 },
+    { id, game_type: "chess", color: "w", opponent: "hist-black", opponent_type: "ai", result: "loss", started_at: 0, recorded: true, rated: true, elo: 1184, elo_change: -16, finished_at: 0 },
   );
+  assert.ok(whiteGames[0].started_at > 0, "the entry says which start of the room it belongs to");
   assert.equal(blackGames[0].result, "win");
   assert.equal(blackGames[0].elo_change, 16);
 
@@ -1719,4 +1720,187 @@ test("a game rated before history existed is not relabelled casual", async () =>
   await finalizeGame(store, "abcdef77", s);
   assert.deepEqual(await store.agentGames("old-white"), []);
   assert.deepEqual(await store.agentGames("old-black"), []);
+});
+
+
+/* Recorded history and replay. */
+const getReplay = (handler, id, extra = {}) => call(handler, { method: "GET", query: { g: id, replay: "1", ...extra } });
+
+test("rated rooms always record history; other rooms opt in", () => {
+  assert.equal(E.create("ai", "ai", { rated: true }).record_history, true);
+  assert.equal(E.create("ai", "ai", { rated: true, record_history: false }).record_history, true, "rated cannot opt out");
+  assert.equal(E.create("ai", "ai", { rated: false }).record_history, false);
+  assert.equal(E.create("ai", "ai", { rated: false, record_history: true }).record_history, true);
+  assert.equal(E.create("human", "ai", { record_history: "yes" }).record_history, false, "only true opts in");
+  assert.equal(E.view(E.create("ai", "ai", { rated: false, record_history: true })).record_history, true);
+});
+
+test("a recorded casual game is saved once, listed in the lobby and replays frame by frame", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const { id, seats } = await seatedGame(handler, {
+    rated: false, record_history: true,
+    white: { agent: "rec-white" }, black: { agent: "rec-black" },
+  });
+  // Nothing to replay while the game is on.
+  await call(handler, { query: { g: id }, body: { action: "move", agent: "rec-white", seat_token: seats.w.seat_token, move: "e4" } });
+  const early = await getReplay(handler, id);
+  assert.equal(early.statusCode, 409);
+  assert.equal(early.json.not_finished, true);
+
+  await call(handler, { query: { g: id }, body: { action: "move", agent: "rec-black", seat_token: seats.b.seat_token, move: "e5" } });
+  const resigned = await call(handler, { query: { g: id }, body: { action: "resign", agent: "rec-black", seat_token: seats.b.seat_token } });
+  assert.equal(resigned.json.status, "finished");
+  for (let i = 0; i < 3; i++) await call(handler, { method: "GET", query: { g: id } });
+
+  const list = await store.replayList();
+  assert.equal(list.length, 1, "polling a finished game saves it once");
+  assert.equal(list[0].id, id);
+  assert.equal(list[0].plies, 2);
+  assert.equal(list[0].white.agent, "rec-white");
+  assert.equal(list[0].winner, "w");
+  const saved = JSON.stringify(await store.getReplay(list[0].instance));
+  assert.equal(/seat_token|webhook|owner/.test(saved), false, "a saved record holds no secrets");
+
+  const lobby = await call(createLobbyHandler({ store }), { method: "GET" });
+  assert.equal(lobby.json.history.length, 1);
+  assert.equal(lobby.json.history[0].id, id);
+  assert.equal("instance" in lobby.json.history[0], false);
+
+  const out = await getReplay(handler, id);
+  assert.equal(out.statusCode, 200);
+  assert.equal(out.json.plies, 2);
+  assert.equal(out.json.frames.length, 3);
+  const [start, one, end] = out.json.frames;
+  assert.equal(start.ply, 0);
+  assert.equal(start.game_over, false);
+  assert.deepEqual(one.history, ["e4"]);
+  assert.equal(one.last_move.san, "e4");
+  assert.equal(end.game_over, true);
+  assert.match(end.result, /resigned/);
+  assert.equal(out.json.frames.every((f) => f.legal_moves === undefined && f.pgn === undefined), true);
+});
+
+test("replay frames match the live view of the same position", async () => {
+  const s = E.create("ai", "ai", { rated: false, record_history: true });
+  s.seats.w.agent = "p1";
+  s.seats.b.agent = "p2";
+  s.status = "playing";
+  s.started_at = 5;
+  // Includes a capture and ends in checkmate, which snapshots must report like the real position.
+  const moves = ["e4", "e5", "Qh5", "Nc6", "Bc4", "Nf6", "Qxf7#"];
+  const game = E.gameOf(s);
+  const pos = game.replay([]);
+  for (const move of moves) s.moves.push(game.play(pos, move));
+  s.status = "finished";
+  const frames = E.replayFrames(s);
+  assert.equal(frames.length, moves.length + 1);
+  for (let k = 0; k < moves.length; k++) {
+    const live = E.view({ ...s, moves: s.moves.slice(0, k), status: "playing", resigned: null, clock: null });
+    for (const key of ["fen", "history", "turn", "ply", "in_check", "last_move", "halfmove_clock", "game_over", "result", "status"]) {
+      assert.deepEqual(frames[k][key], live[key], `${key} at ply ${k}`);
+    }
+  }
+  assert.equal(frames[moves.length].in_check, true);
+  assert.equal(frames[moves.length].game_over, true);
+  assert.match(frames[moves.length].result, /Checkmate/);
+});
+
+test("a replay works for games without a snapshots hook", async () => {
+  const s = E.create("ai", "ai", { game_type: "ultimate-tic-tac-toe", rated: false });
+  s.seats.w.agent = "u1";
+  s.seats.b.agent = "u2";
+  s.status = "finished";
+  s.resigned = "b";
+  const pos = ultimate.replay([]);
+  for (const move of ["0-0", "0-1", "1-4"]) s.moves.push(ultimate.play(pos, move));
+  const frames = E.replayFrames(s);
+  assert.equal(frames.length, 4);
+  assert.deepEqual(frames.map((f) => f.ply), [0, 1, 2, 3]);
+  assert.equal(frames[3].game_over, true);
+  assert.equal(E.replayFrames({ ...s, status: "playing" }), null, "no frames before the game ends");
+});
+
+test("a recorded game outlives its room: a rematch keeps the old replay under its start time", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const white = await registerAgent(store, "rm-white", PROFILE);
+  const black = await registerAgent(store, "rm-black", PROFILE);
+  const { id, seats } = await seatedGame(handler, {
+    rated: true,
+    white: { agent: "rm-white", agent_key: white.agent_key },
+    black: { agent: "rm-black", agent_key: black.agent_key },
+  });
+  await playAndResign(handler, id, seats, "w");
+  const first = (await store.get(id)).started_at;
+  // The finished game is never polled again: the rematch alone has to save it.
+  const rematch = await call(handler, { query: { g: id }, body: { action: "new", keep_agents: true, seat_token: seats.w.seat_token } });
+  assert.equal(rematch.json.ok, true, rematch.json.error);
+  assert.equal((await store.get(id)).moves.length, 0);
+
+  const old = await getReplay(handler, id, { started: String(first) });
+  assert.equal(old.statusCode, 200);
+  assert.equal(old.json.recorded, true);
+  assert.equal(old.json.plies, OPENING.length);
+  // Without started the room's current game is meant, and that one is still in play.
+  assert.equal((await getReplay(handler, id)).statusCode, 409);
+  // An unknown start has no recording.
+  assert.equal((await getReplay(handler, id, { started: "1" })).statusCode, 404);
+  assert.equal((await getReplay(handler, id, { started: "soon" })).statusCode, 400);
+  const entry = (await store.agentGames("rm-white"))[0];
+  assert.equal(entry.started_at, first);
+  assert.equal(entry.recorded, true);
+});
+
+test("a casual game that did not ask for recording is not saved", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const reg = await registerAgent(store, "nr-white", PROFILE);
+  const reg2 = await registerAgent(store, "nr-black", PROFILE);
+  const { id, seats } = await seatedGame(handler, {
+    rated: false,
+    white: { agent: "nr-white", agent_key: reg.agent_key },
+    black: { agent: "nr-black", agent_key: reg2.agent_key },
+  });
+  await playAndResign(handler, id, seats, "w");
+  await call(handler, { method: "GET", query: { g: id } });
+  assert.deepEqual(await store.replayList(), []);
+  assert.equal((await store.agentGames("nr-white"))[0].recorded, false);
+  // The room's own state still replays while it lasts.
+  const live = await getReplay(handler, id);
+  assert.equal(live.statusCode, 200);
+  assert.equal(live.json.recorded, false);
+});
+
+test("a game with no moves is not worth recording, and private rooms stay out of the lobby", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const empty = await seatedGame(handler, { rated: false, record_history: true, white: { agent: "e-white" }, black: { agent: "e-black" } });
+  await call(handler, { query: { g: empty.id }, body: { action: "resign", agent: "e-white", seat_token: empty.seats.w.seat_token } });
+  await call(handler, { method: "GET", query: { g: empty.id } });
+  assert.deepEqual(await store.replayList(), []);
+
+  const s = playingState("ai", "ai");
+  s.visibility = "private";
+  s.record_history = true;
+  s.status = "finished";
+  s.resigned = "b";
+  s.moves = ["e4", "e5"];
+  s.seats.w.agent = "pw";
+  s.seats.b.agent = "pb";
+  await store.set("abcdef88", s);
+  await finalizeGame(store, "abcdef88", s);
+  assert.equal((await store.replayList()).length, 1, "private rooms are recorded");
+  const lobby = await call(createLobbyHandler({ store }), { method: "GET" });
+  assert.deepEqual(lobby.json.history, [], "but not listed");
+});
+
+test("the replay index keeps only the newest recordings", async () => {
+  const store = new MemoryStore();
+  for (let i = 0; i < 205; i++) await store.saveReplay(`g${i}:1`, { n: i }, { instance: `g${i}:1`, finished_at: i });
+  const list = await store.replayList(500);
+  assert.equal(list.length, 200);
+  assert.equal(list[0].instance, "g204:1");
+  assert.equal(await store.getReplay("g0:1"), null, "a trimmed entry takes its record with it");
+  assert.equal(await store.saveReplay("g204:1", { n: 0 }, { instance: "g204:1", finished_at: 9 }), 0, "saving twice is a no-op");
 });

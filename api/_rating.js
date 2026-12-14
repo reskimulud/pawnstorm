@@ -104,6 +104,10 @@ function newRating(old, opponent, score, games) {
 /* A rematch reuses the room id, so one game is the room plus the time it started. */
 const gameInstance = (id, state) => `${id}:${state.started_at || state.created_at || 0}`;
 const RESULT = { 1: "win", 0.5: "draw", 0: "loss" };
+/* A game with fewer moves than this has nothing to replay, so it is never recorded. */
+const REPLAY_MIN_PLIES = 2;
+/* A rated game is always recorded; any other room has to ask for it. */
+const isRecorded = (state) => !!(state.record_history || state.rated) && state.moves.length >= REPLAY_MIN_PLIES;
 
 /* One history entry for each seat held by a registered agent: an AI seat claimed with its
  * agent_key (every seat in a rated room is). A name typed without the key is not recorded, so
@@ -126,6 +130,8 @@ function historyEntries(id, state, now = Date.now()) {
         opponent: opponent.type === "ai" ? opponent.agent || null : null,
         opponent_type: opponent.type,
         result: RESULT[score],
+        started_at: state.started_at || state.created_at || 0,
+        recorded: isRecorded(state),
         rated: false,
         elo: null,
         elo_change: null,
@@ -208,6 +214,35 @@ async function recordGame(store, id, state, now = Date.now()) {
   return !!Number(await store.recordGame(gameInstance(id, state), entries));
 }
 
+/* Keep the moves of a finished game whose room recorded history, so it can be replayed after the
+ * room expires or is reused for a rematch. The store's own guard makes repeated calls no-ops. */
+async function recordReplay(store, id, state, now = Date.now()) {
+  if (!isRecorded(state) || E.statusOf(state) !== "finished") return false;
+  const game = E.gameOf(state);
+  const outcome = E.outcome(state);
+  const instance = gameInstance(id, state);
+  const seat = (color) => ({ type: state.seats[color].type, agent: state.seats[color].agent || null });
+  const summary = {
+    instance,
+    id,
+    game_type: game.id,
+    game_name: game.name,
+    seat_names: { ...game.seats },
+    white: seat("w"),
+    black: seat("b"),
+    started_at: state.started_at || state.created_at || 0,
+    finished_at: now,
+    plies: state.moves.length,
+    result: E.view(state).result,
+    winner: outcome?.winner || null,
+    draw: !!outcome?.draw,
+    rated: !!state.rated,
+    visibility: state.visibility || "public",
+    time_control: state.time_control || null,
+  };
+  return !!Number(await store.saveReplay(instance, E.replayRecord(state), summary));
+}
+
 /* Run once a game is over, from every path that can see it finished: rating first, so a rated
  * game's history carries its Elo, then history for anything the rating did not cover. Both steps
  * are guarded in Redis, so calling this on every poll of a finished game is safe. Returns the
@@ -216,10 +251,11 @@ async function finalizeGame(store, id, state, now = Date.now()) {
   if (!state || E.statusOf(state) !== "finished") return state;
   await applyRating(store, id, state, now);
   await recordGame(store, id, state, now);
+  await recordReplay(store, id, state, now);
   return await store.get(id) || state;
 }
 
 module.exports = {
   registerAgent, updateAgent, verifyAgentKey, profileComplete, applyRating, newRating, pairKey,
-  recordGame, finalizeGame, historyEntries,
+  recordGame, finalizeGame, historyEntries, recordReplay, isRecorded, gameInstance,
 };

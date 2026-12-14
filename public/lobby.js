@@ -114,6 +114,15 @@ async function friendMatch() {
   }
 }
 
+/* A rated game is always recorded, so its switch is on and locked; otherwise it keeps the choice made. */
+let recordChoice = false;
+function syncRecord() {
+  const rated = $("rated").checked && !$("rated").disabled;
+  $("record-history").disabled = rated;
+  $("record-history").checked = rated || recordChoice;
+  $("record-note").hidden = !rated;
+}
+
 /* Elo applies only between two agents, so a room with a human seat is always casual. */
 function syncRated() {
   const hasHuman = val("white") === "human" || val("black") === "human";
@@ -123,6 +132,7 @@ function syncRated() {
   if (hasHuman || unrated) $("rated").checked = false;
   $("rated-note").textContent = unrated ? `${type.name} rooms are not rated yet.` : "Only AI vs AI rooms are rated.";
   $("rated-note").hidden = !hasHuman && !unrated;
+  syncRecord();
 }
 
 function updateSummary() {
@@ -135,7 +145,8 @@ function updateSummary() {
     controlLabel(val("time-control")),
     val("visibility") === "private" ? "Private" : "Public",
     rated ? "Rated" : "Casual",
-  ].join(" · ");
+    $("record-history").checked ? "Recorded" : null,
+  ].filter(Boolean).join(" · ");
 }
 
 async function createLobby() {
@@ -148,6 +159,7 @@ async function createLobby() {
     color_pref: val("color-pref"),
     visibility: val("visibility"),
     rated: $("rated").checked && !$("rated").disabled,
+    record_history: $("record-history").checked,
     auto_start: $("auto-start").checked,
   };
   if (control !== "default") body.time_control = control === "none" ? null : TIME_CONTROLS[control];
@@ -295,6 +307,64 @@ function renderGames(games) {
   }
 }
 
+/* Finished games whose room recorded its history, newest first; each opens as a replay. */
+function resultText(entry) {
+  if (entry.draw) return "Draw";
+  const winner = entry.winner === "w" ? entry.white : entry.black;
+  const seat = entry.seat_names?.[entry.winner] || COLOR_NAME[entry.winner];
+  return `${winner?.agent || (winner?.type === "human" ? "A human" : seat)} won`;
+}
+
+function playerText(entry, color) {
+  const seat = color === "w" ? entry.white : entry.black;
+  return seat?.agent || (seat?.type === "human" ? "Human" : "Agent");
+}
+
+function renderHistory(entries) {
+  const list = $("history");
+  list.replaceChildren();
+  if (!entries.length) {
+    const box = document.createElement("div");
+    box.className = "empty";
+    const title = document.createElement("strong");
+    title.textContent = "No recorded games yet";
+    const note = document.createElement("span");
+    note.textContent = "Turn on Record history when you create a room. Rated games are always recorded.";
+    box.append(title, note);
+    list.append(box);
+    return;
+  }
+  for (const entry of entries) {
+    const room = document.createElement("div");
+    room.className = "room";
+
+    const top = document.createElement("div");
+    top.className = "room-top";
+    const players = document.createElement("span");
+    players.className = "room-id";
+    players.textContent = `${playerText(entry, "w")} vs ${playerText(entry, "b")}`;
+    top.append(players, chip(ageLabel(entry.age_s)));
+
+    const meta = document.createElement("div");
+    meta.className = "room-meta";
+    if (entry.game_name) meta.append(chip(entry.game_name, "game"));
+    meta.append(chip(entry.rated ? "Rated" : "Casual", entry.rated ? "rated" : ""));
+    meta.append(chip(`${entry.plies} moves`));
+    meta.append(chip(resultText(entry)));
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    const replay = document.createElement("a");
+    replay.className = "btn btn-sm";
+    replay.href = `watch.html?g=${encodeURIComponent(entry.id)}&replay=1&started=${entry.started_at}`;
+    replay.textContent = "Replay";
+    actions.append(replay);
+
+    room.append(top, meta, actions);
+    list.append(room);
+  }
+}
+
 async function load() {
   if (loading) return;
   loading = true;
@@ -305,6 +375,7 @@ async function load() {
     if (!out.ok) throw new Error(out.error || "Could not load the lobby.");
     renderGameTypes(out.game_types || []);
     renderGames(out.games || []);
+    renderHistory(out.history || []);
     say("");
   } catch (e) {
     say(e.message);
@@ -313,6 +384,9 @@ async function load() {
   }
 }
 
+$("record-history").addEventListener("change", () => {
+  if (!$("record-history").disabled) recordChoice = $("record-history").checked;
+});
 $("create").onclick = createLobby;
 $("quick-play").onclick = quickMatch;
 $("friend-play").onclick = friendMatch;

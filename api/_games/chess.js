@@ -89,6 +89,31 @@ module.exports = {
   canWin: (pos, color) => !onlyKing(pos, color),
 
   history: (pos) => pos.history(),
+
+  /* Every position of the game from one pass over the moves, for replays: replaying the moves once
+   * per position takes quadratic time, which is minutes for a long game. Each entry answers only what
+   * view(), history() and turn() ask of a position. */
+  snapshots(moves) {
+    const pos = new Chess();
+    const played = [];
+    const snapshot = (last) => {
+      const fen = pos.fen(), turn = pos.turn(), check = pos.in_check(), sans = played.slice();
+      return {
+        fen: () => fen,
+        turn: () => turn,
+        in_check: () => check,
+        pgn: () => "",
+        history: (options) => (options && options.verbose ? (last ? [last] : []) : sans.slice()),
+      };
+    };
+    const out = [snapshot(null)];
+    for (const move of moves) {
+      const made = pos.move(move);
+      played.push(made.san);
+      out.push(snapshot(made));
+    }
+    return out;
+  },
   legalMoves: (pos) => pos.moves({ verbose: true }).map((m) => ({ san: m.san, uci: uci(m) })),
   moveNames: (pos) => pos.moves(),
 

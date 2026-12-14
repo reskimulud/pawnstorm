@@ -2,6 +2,7 @@
 const { eloKey, statsKey } = require("../api/_rating_keys");
 const GAMES_KEPT = 50;
 const POINTS_KEPT = 100;
+const REPLAYS_KEPT = 200;
 
 class MemoryStore {
   constructor() {
@@ -189,6 +190,26 @@ class MemoryStore {
     if (!this.claimHistory(instance)) return 0;
     for (const { agent, entry } of entries) this.pushList(`pawnstorm:agent:${agent}:games`, entry, GAMES_KEPT);
     return 1;
+  }
+
+  async saveReplay(instance, record, summary) {
+    const key = `pawnstorm:replay:${instance}`;
+    if (this.values.has(key)) return 0;
+    this.values.set(key, JSON.parse(JSON.stringify(record)));
+    const index = [...(this.values.get("pawnstorm:replays") || []), JSON.parse(JSON.stringify(summary))]
+      .sort((a, b) => a.finished_at - b.finished_at);
+    while (index.length > REPLAYS_KEPT) this.values.delete(`pawnstorm:replay:${index.shift().instance}`);
+    this.values.set("pawnstorm:replays", index);
+    return 1;
+  }
+
+  async getReplay(instance) {
+    const record = this.values.get(`pawnstorm:replay:${instance}`);
+    return record ? JSON.parse(JSON.stringify(record)) : null;
+  }
+
+  async replayList(count = 20) {
+    return JSON.parse(JSON.stringify([...(this.values.get("pawnstorm:replays") || [])].reverse().slice(0, count)));
   }
 
   async agentGames(agent) {

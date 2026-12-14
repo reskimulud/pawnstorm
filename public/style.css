@@ -279,6 +279,10 @@ button.btn-primary.copied{background:var(--ok);border-color:var(--ok);color:#062
 #flip[aria-pressed="true"]{border-color:var(--brass);color:var(--brass-strong)}
 .record-text{display:block;width:100%;min-height:120px;margin-top:10px;padding:9px 10px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--bg);color:var(--ink);font:400 .78rem/1.45 var(--font-mono);resize:vertical}
 .spectating{display:flex;align-items:center;gap:8px;margin:8px 0 0}
+.replay-mode .clock{display:none}
+.toolbar-first{margin-top:0}
+#replay-toggle[aria-pressed="true"]{border-color:var(--brass);color:var(--brass-strong)}
+#replay-progress{margin:10px 0 0}
 .live-dot{width:7px;height:7px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px rgba(125,214,160,.15);flex:none}
 .seat-pickers{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 
