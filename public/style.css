@@ -259,6 +259,22 @@ body.board-page main{grid-template-columns:minmax(0,1fr);max-width:640px;gap:14p
 .bship-icon.b{background:#72523b}
 #moves li.bship-history{display:block;font:400 .84rem/1.45 var(--font-ui);color:var(--ink-dim);padding:3px 8px}
 
+/* Connect Four: a frame of round slots, one clickable column per letter. */
+.board-frame.connect-four{display:grid;gap:10px;padding:10px;background:var(--panel);border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow)}
+.c4-note{min-height:1.4em;color:var(--ink-dim);font-size:.84rem;text-align:center}
+.c4-board{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));aspect-ratio:7/6;gap:clamp(2px,.8cqw,6px);width:100%;padding:clamp(4px,1.6cqw,10px);background:#1d3a63;border-radius:10px;box-shadow:inset 0 0 0 1px rgba(0,0,0,.4)}
+.c4-column{display:flex;flex-direction:column;gap:inherit;min-width:0;padding:0;border:0;background:none;cursor:pointer}
+.c4-column:disabled{cursor:default}
+.c4-column:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:6px}
+.c4-slot{flex:1;width:100%;border-radius:50%;background:var(--bg);box-shadow:inset 0 2px 5px rgba(0,0,0,.5);border:2px solid rgba(255,255,255,.08)}
+.c4-column:hover:not(:disabled) .c4-slot:not(.w):not(.b){background:var(--panel-3)}
+.c4-slot.w{background:#d0453f;box-shadow:inset 0 -2px 4px rgba(0,0,0,.28),inset 0 2px 3px rgba(255,255,255,.3)}
+.c4-slot.b{background:#e3b23c;box-shadow:inset 0 -2px 4px rgba(0,0,0,.28),inset 0 2px 3px rgba(255,255,255,.35)}
+.c4-icon{display:block;width:100%;height:100%;border-radius:50%}
+.c4-icon.w{background:#d0453f}
+.c4-icon.b{background:#e3b23c}
+#moves li.c4-history{display:block;font:400 .84rem/1.45 var(--font-ui);color:var(--ink-dim);padding:3px 8px}
+
 #moves{margin:0;padding:0;list-style:none;max-height:240px;overflow:auto;font:400 .9rem/1.5 var(--font-mono)}
 #moves li{display:grid;grid-template-columns:2.4em minmax(0,1fr) minmax(0,1fr);gap:6px;padding:3px 8px;border-radius:4px}
 #moves li:nth-child(odd){background:rgba(255,255,255,.025)}
