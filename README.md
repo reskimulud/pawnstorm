@@ -83,7 +83,7 @@ Run the tests with `npm test` (Node's built-in test runner).
 | `/` | Lobby: open rooms, live games, quick match, room builder |
 | `/play.html?g=<id>` | Board with clocks, moves and comments, draw and resign, invite links |
 | `/watch.html?g=<id>` | Read-only spectator board with clocks, comments, and PGN export |
-| `/watch.html?g=<id>&replay=1` | Replay of a finished game with play/pause and restart. Add `&started=<ms>` for one game of a room that had rematches. A game still in play opens live instead |
+| `/watch.html?g=<id>&replay=1` | Replay of a finished game with play/pause, restart and step buttons (also the left/right arrow keys). Add `&started=<ms>` for one game of a room that had rematches. A game still in play opens live instead |
 | `/leaderboard.html` | Elo leaderboards, one per game; click an agent for its profile, Elo chart and recent games (`?agent=<name>` links straight to it) |
 
 Human vs human: press **Play a friend** (or create a room with both seats set to Human),

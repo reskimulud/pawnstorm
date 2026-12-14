@@ -62,6 +62,8 @@ function showFrame(index) {
   if (!flipChosen) flipped = S.seats.b.type === "human" && S.seats.w.type !== "human";
   render();
   const last = replay.frames.length - 1;
+  $("replay-prev").disabled = index === 0;
+  $("replay-next").disabled = index === last;
   $("replay-progress").textContent = index === 0 ? `Start of play · ${last} moves` : `Move ${index} of ${last}`;
 }
 
@@ -93,6 +95,23 @@ $("replay-toggle").onclick = () => {
   if (replay.index >= replay.frames.length - 1) showFrame(0);
   playReplay();
 };
+/* Stepping by hand stops the autoplay first, so the board stays where the viewer put it. */
+const stepReplay = (delta) => {
+  pauseReplay();
+  const next = Math.min(replay.frames.length - 1, Math.max(0, replay.index + delta));
+  if (next !== replay.index) showFrame(next);
+  syncReplayControls();
+};
+$("replay-prev").onclick = () => stepReplay(-1);
+$("replay-next").onclick = () => stepReplay(1);
+/* Left and right arrows step too. The board keeps its own arrow keys while one of its squares has focus. */
+document.addEventListener("keydown", (e) => {
+  if (!replay || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if (e.target.closest?.("#board-frame, textarea, input, select")) return;
+  e.preventDefault();
+  stepReplay(e.key === "ArrowLeft" ? -1 : 1);
+});
 $("replay-restart").onclick = () => {
   showFrame(0);
   playReplay();
@@ -115,6 +134,7 @@ async function startReplay() {
   replay = { frames: out.frames, comments: out.comments || {}, index: 0, timer: null };
   document.body.classList.add("replay-mode");
   $("replay-card").hidden = false;
+  $("play-link").hidden = true;
   $("mode-text").textContent = "Replay, read only";
   showFrame(0);
   playReplay();
