@@ -1,4 +1,7 @@
-/* Congklak board for the play and watch pages: two rows of pits and a store per seat. */
+/* Congklak board for the play and watch pages: one oval wooden board with a store at
+ * each end and two rows of seven pits between them. Player 2's row is drawn reversed so
+ * the pits read as a single ring: w1..w7 (bottom), the w store (right), b1..b7 (top,
+ * right to left), then the b store (left). */
 (function () {
   const PITS = 7;
   const SEAT_NAME = { w: "Player 1", b: "Player 2" };
@@ -13,7 +16,7 @@
   const seatIcon = (seat) => el("span", `ck-icon ${seat}`);
 
   function pitEl(num, seeds, playable, onClick) {
-    const button = el("button", `ck-pit${playable ? " playable" : ""}${seeds > 0 ? "" : " empty"}`);
+    const button = el("button", `ck-pit${playable ? " playable" : ""}${seeds > 0 ? "" : " bare"}`);
     button.type = "button";
     button.disabled = !playable;
     button.setAttribute("aria-label", `Pit ${num}${seeds > 0 ? `, ${seeds} seeds` : ", empty"}${playable ? ", sow" : ""}`);
@@ -22,12 +25,13 @@
     return button;
   }
 
+  /* A store is a tall hole between the two rows, with the seat's number above it. */
   function storeEl(seat, count) {
-    const store = el("div", "ck-store");
-    const label = seat === "w" ? "P1" : "P2";
-    store.setAttribute("aria-label", `${SEAT_NAME[seat]} store, ${count} seeds`);
-    store.append(el("span", "ck-store-label", `${label} store`));
-    store.append(el("span", "ck-store-count", String(count)));
+    const store = el("div", `ck-store ${seat}`);
+    const hole = el("div", "ck-hole", String(count));
+    hole.setAttribute("role", "img");
+    hole.setAttribute("aria-label", `${SEAT_NAME[seat]} store, ${count} seeds`);
+    store.append(el("span", "ck-store-label", seat === "w" ? "P1" : "P2"), hole);
     return store;
   }
 
@@ -50,24 +54,19 @@
 
       const pits = S ? S.pits : Array(PITS * 2).fill(null);
       const stores = S ? S.stores : { w: 0, b: 0 };
-      const turn = S ? S.turn : "w";
       const legal = new Set((S ? S.legal_moves : []).map((m) => m.pit));
+      const open = (seat, pit) => canMove && S.turn === seat && legal.has(pit);
 
-      /* Stores sit at opposite ends so the pits read as one counterclockwise ring:
-       * bottom w1..w7 then the w store, top b7..b1 then the b store. */
       const top = el("div", "ck-row");
-      top.append(storeEl("b", stores.b));
-      for (let i = PITS - 1; i >= 0; i--) {
-        top.append(pitEl(i + 1, pits[PITS + i], canMove && turn === "b" && legal.has(i + 1), onMove));
-      }
+      for (let i = PITS - 1; i >= 0; i--) top.append(pitEl(i + 1, pits[PITS + i], open("b", i + 1), onMove));
 
       const bottom = el("div", "ck-row");
-      for (let i = 0; i < PITS; i++) {
-        bottom.append(pitEl(i + 1, pits[i], canMove && turn === "w" && legal.has(i + 1), onMove));
-      }
-      bottom.append(storeEl("w", stores.w));
+      for (let i = 0; i < PITS; i++) bottom.append(pitEl(i + 1, pits[i], open("w", i + 1), onMove));
 
-      board.replaceChildren(top, bottom);
+      const middle = el("div", "ck-mid");
+      middle.append(top, bottom);
+
+      board.replaceChildren(storeEl("b", stores.b), middle, storeEl("w", stores.w));
       board.setAttribute("aria-label", `Congklak board${canMove ? "" : ", read only"}`);
     }
 
@@ -95,7 +94,7 @@
   Arena.registerGame({
     id: "congklak",
     name: "Congklak",
-    aspect: 1.7,
+    aspect: 3.6,
     historyLabel: "Sows",
     createBoard,
     seatIcon,
