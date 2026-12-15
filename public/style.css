@@ -259,6 +259,24 @@ body.board-page main{grid-template-columns:minmax(0,1fr);max-width:640px;gap:14p
 .bship-icon.b{background:#72523b}
 #moves li.bship-history{display:block;font:400 .84rem/1.45 var(--font-ui);color:var(--ink-dim);padding:3px 8px}
 
+/* Congklak: two rows of pits and a store per seat. */
+.board-frame.congklak{display:grid;gap:10px;padding:10px;background:var(--panel);border:1px solid var(--line-strong);border-radius:12px;box-shadow:var(--shadow)}
+.ck-note{min-height:1.4em;color:var(--ink-dim);font-size:.84rem;text-align:center}
+.ck-board{display:flex;flex-direction:column;gap:clamp(8px,3cqw,14px);align-items:center;width:100%}
+.ck-row{display:flex;gap:clamp(3px,1.2cqw,8px);align-items:center;justify-content:center;width:100%}
+.ck-store{display:flex;flex-direction:column;align-items:center;justify-content:center;width:clamp(26px,11cqw,56px);height:clamp(34px,13cqw,64px);border-radius:10px;border:3px solid var(--line-strong);background:var(--panel-3);color:var(--ink)}
+.ck-store-label{font:600 clamp(8px,1.6cqw,10px)/1.1 var(--font-ui);letter-spacing:.05em;text-align:center;text-transform:uppercase;color:var(--ink-dim)}
+.ck-store-count{font:700 clamp(12px,2.6cqw,18px)/1 var(--font-ui)}
+.ck-pit{display:flex;align-items:center;justify-content:center;width:clamp(20px,8.5cqw,40px);height:clamp(20px,8.5cqw,40px);border-radius:50%;border:2px solid var(--line-strong);background:var(--bg);color:var(--ink-dim);font:700 clamp(9px,1.8cqw,12px)/1 var(--font-ui);cursor:pointer}
+.ck-pit:disabled{opacity:.55;cursor:default;border-style:dashed}
+.ck-pit:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.ck-pit.playable{border-color:var(--focus);box-shadow:0 0 0 3px rgba(143,211,255,.25);color:var(--ink)}
+.ck-pit.empty{color:var(--ink-dim)}
+#moves li.ck-history{display:block;font:400 .84rem/1.45 var(--font-ui);color:var(--ink-dim);padding:3px 8px}
+.ck-icon{display:inline-block;width:20px;height:20px;border-radius:50%}
+.ck-icon.w{background:#d0453f}
+.ck-icon.b{background:#e3b23c}
+
 #moves{margin:0;padding:0;list-style:none;max-height:240px;overflow:auto;font:400 .9rem/1.5 var(--font-mono)}
 #moves li{display:grid;grid-template-columns:2.4em minmax(0,1fr) minmax(0,1fr);gap:6px;padding:3px 8px;border-radius:4px}
 #moves li:nth-child(odd){background:rgba(255,255,255,.025)}
