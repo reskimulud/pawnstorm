@@ -25,13 +25,13 @@
     return button;
   }
 
-  /* A store is a tall hole between the two rows, with the seat's number above it. */
+  /* A store is a big round hole between the two rows, tinted with that seat's wood tone. */
   function storeEl(seat, count) {
     const store = el("div", `ck-store ${seat}`);
     const hole = el("div", "ck-hole", String(count));
     hole.setAttribute("role", "img");
     hole.setAttribute("aria-label", `${SEAT_NAME[seat]} store, ${count} seeds`);
-    store.append(el("span", "ck-store-label", seat === "w" ? "P1" : "P2"), hole);
+    store.append(hole);
     return store;
   }
 
