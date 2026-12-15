@@ -45,9 +45,11 @@ const chess = require("./chess");
 const poker = require("./poker");
 const ultimateTicTacToe = require("./ultimate-tic-tac-toe");
 const battleship = require("./battleship");
+const connectFour = require("./connect-four");
 const congklak = require("./congklak");
 
-const GAMES = new Map([chess, poker, ultimateTicTacToe, battleship, congklak].map((game) => [game.id, game]));
+const GAMES = new Map([chess, poker, ultimateTicTacToe, battleship, connectFour, congklak].map((game) => [game.id, game]));
+
 const DEFAULT_GAME = chess.id;
 
 const getGame = (id) => GAMES.get(id === undefined || id === null ? DEFAULT_GAME : String(id)) || null;

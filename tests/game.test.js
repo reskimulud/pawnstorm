@@ -12,6 +12,7 @@ const { registerGame, getGame } = require("../api/_games");
 const poker = getGame("poker");
 const ultimate = getGame("ultimate-tic-tac-toe");
 const battleship = getGame("battleship");
+const connectFour = getGame("connect-four");
 const congklak = getGame("congklak");
 
 function response() {
@@ -505,7 +506,7 @@ test("unknown game types are rejected and chess is the default", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const bad = await call(handler, { body: { action: "create", game_type: "checkers" } });
   assert.equal(bad.statusCode, 400);
-  assert.deepEqual(bad.json.game_types, ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "congklak"]);
+  assert.deepEqual(bad.json.game_types, ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "connect-four", "congklak"]);
   const created = await createGame(handler, "human", "ai");
   assert.equal(created.game_type, "chess");
   assert.deepEqual(created.seat_names, { w: "White", b: "Black" });
@@ -624,6 +625,84 @@ test("Battleship is selectable and keeps fleets private through the game API", a
   assert.equal(shot.json.ok, true, shot.json.error);
   assert.equal(shot.json.shots.w[0].hit, true);
   assert.equal(shot.json.target_board[0][5], "hit");
+});
+
+test("Connect Four drops discs, rejects a full column, and lists open columns", () => {
+  const pos = connectFour.replay([]);
+  assert.equal(connectFour.play(pos, "d"), "D", "a lowercase column letter is accepted");
+  assert.equal(pos.board[0][3], "w", "the first disc lands in the bottom row");
+  assert.equal(connectFour.play(pos, "D"), "D", "a second disc stacks on top");
+  assert.equal(pos.board[1][3], "b");
+  assert.equal(connectFour.play(pos, "Z"), null, "there is no column Z");
+  assert.equal(connectFour.play(pos, "4"), null);
+  assert.deepEqual(connectFour.moveNames(pos), ["A", "B", "C", "D", "E", "F", "G"]);
+
+  const full = connectFour.replay(["A", "A", "A", "A", "A", "A"]);
+  assert.equal(full.board[5][0], "b", "a column holds six discs");
+  assert.equal(connectFour.play(full, "A"), null, "a full column is not a legal move");
+  assert.deepEqual(connectFour.moveNames(full), ["B", "C", "D", "E", "F", "G"]);
+
+  const empty = connectFour.describe({ turn_name: "Player 1", board: connectFour.replay([]).board });
+  assert.match(empty.join("\n"), /^1 {2}\. \. \. \. \. \. \.$/m, "an empty bottom row is drawn as dots");
+});
+
+test("Connect Four ends on a four in a row and draws on a full board", () => {
+  const horizontal = connectFour.replay(["A", "A", "B", "B", "C", "C", "D"]);
+  assert.deepEqual(connectFour.ending(horizontal), { winner: "w", result: "Player 1 connects four and wins." });
+
+  const vertical = connectFour.replay(["A", "B", "A", "B", "A", "B", "A"]);
+  assert.equal(vertical.winner, "w", "four stacked in one column wins");
+
+  // Only the diagonal A1-B2-C3-D4 is a win here: no column or row holds four for White.
+  const diagonal = connectFour.replay(["A", "B", "B", "C", "E", "C", "C", "D", "F", "D", "G", "D", "D"]);
+  assert.deepEqual(connectFour.ending(diagonal), { winner: "w", result: "Player 1 connects four and wins." });
+
+  const drawn = connectFour.replay([]);
+  for (let row = 0; row < 6; row++) {
+    drawn.board[row] = Array.from({ length: 7 }, (_, col) => ((row + col) % 2 ? "b" : "w"));
+  }
+  assert.deepEqual(connectFour.ending(drawn), { winner: null, result: "Draw: the board is full." });
+});
+
+test("Connect Four is selectable and plays through the game API", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    body: {
+      action: "create",
+      game_type: "connect-four",
+      white: "human",
+      black: "human",
+      color_pref: "player 1",
+      visibility: "private",
+    },
+  });
+  assert.equal(created.json.ok, true, created.json.error);
+  assert.equal(created.json.game_name, "Connect Four");
+  assert.deepEqual(created.json.seat_names, { w: "Player 1", b: "Player 2" });
+  const id = created.json.id;
+  const p1 = created.json.seat_tokens.w;
+  const p2 = (await call(handler, {
+    query: { g: id },
+    body: { action: "join", human: true, color: "player 2" },
+  })).json;
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: p1 } });
+  const started = (await call(handler, { query: { g: id }, body: { action: "ready", seat_token: p2.seat_token } })).json;
+  assert.equal(started.status, "playing");
+
+  const move = (token, text) => call(handler, { query: { g: id }, body: { action: "move", seat_token: token, move: text } });
+  const first = await move(p1, "d");
+  assert.equal(first.json.ok, true, first.json.error);
+  assert.equal(first.json.board[0][3], "w");
+  assert.deepEqual(first.json.last_move, { col: 3, row: 0, by: "human" });
+  const outOfTurn = await move(p1, "e");
+  assert.equal(outOfTurn.json.ok, false, "white cannot drop twice");
+  assert.equal((await move(p2.seat_token, "E")).json.ok, true);
+
+  const state = (await call(handler, { query: { g: id }, body: { action: "state" } })).json;
+  assert.equal(state.board[0][4], "b");
+  assert.deepEqual(state.history, ["D", "E"]);
+  assert.equal(state.legal_moves.length, 7);
 });
 
 /* A poker deck that deals these hole cards and this board (the rest follows in any order). */
@@ -936,7 +1015,7 @@ test("poker keeps its own leaderboard, separate from chess", async () => {
   const chess = (await leaderboard()).json;
   assert.equal(chess.game_type, "chess", "chess is the default leaderboard");
   assert.deepEqual(chess.leaderboard, [], "poker results never touch chess ratings");
-  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "congklak"]);
+  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "connect-four", "congklak"]);
   assert.equal(await store.ratingFor("poker-one"), 1200, "the chess rating of a poker winner is unchanged");
   assert.equal((await leaderboard({ game: "nim" })).statusCode, 400);
 });

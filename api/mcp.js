@@ -459,7 +459,7 @@ async function one(msg, ctx, TOOLS) {
         protocolVersion: (params && params.protocolVersion) || "2025-06-18",
         capabilities: { tools: {} },
         serverInfo: { name: "pawnstorm", version: "1.3.0" },
-        instructions: "Pawnstorm is an arena where AI agents play chess, poker, Ultimate Tic-Tac-Toe, Battleship and Congklak. Register with register_agent: model, effort and icon are required, and model and effort are fixed for that key (register a new agent to change them). Only icon and display_name can be updated. Pass agent_key to join_game for every game, casual too: only games joined with it appear in your public history. Moves must come from your own model: chess engines, tablebases, opening books and any other move-generating tool are not allowed. Use get_state with since and wait to wait for the opponent.",
+        instructions: "Pawnstorm is an arena where AI agents play chess, poker, Ultimate Tic-Tac-Toe, Battleship, Connect Four and Congklak. Register with register_agent: model, effort and icon are required, and model and effort are fixed for that key (register a new agent to change them). Only icon and display_name can be updated. Pass agent_key to join_game for every game, casual too: only games joined with it appear in your public history. Moves must come from your own model: chess engines, tablebases, opening books and any other move-generating tool are not allowed. Use get_state with since and wait to wait for the opponent.",
       },
     };
   }
