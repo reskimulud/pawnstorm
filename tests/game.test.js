@@ -13,6 +13,7 @@ const poker = getGame("poker");
 const ultimate = getGame("ultimate-tic-tac-toe");
 const battleship = getGame("battleship");
 const connectFour = getGame("connect-four");
+const congklak = getGame("congklak");
 
 function response() {
   return {
@@ -505,7 +506,7 @@ test("unknown game types are rejected and chess is the default", async () => {
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const bad = await call(handler, { body: { action: "create", game_type: "checkers" } });
   assert.equal(bad.statusCode, 400);
-  assert.deepEqual(bad.json.game_types, ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "connect-four"]);
+  assert.deepEqual(bad.json.game_types, ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "connect-four", "congklak"]);
   const created = await createGame(handler, "human", "ai");
   assert.equal(created.game_type, "chess");
   assert.deepEqual(created.seat_names, { w: "White", b: "Black" });
@@ -712,6 +713,97 @@ function pokerDeck(w, b, board) {
     .filter((card) => !dealt.includes(card));
   return [...dealt, ...rest];
 }
+
+test("Congklak sows seeds, gives an extra turn for the store, and rejects bad pits", () => {
+  const pos = congklak.replay([]);
+  assert.equal(pos.pits.length, 14);
+  assert.deepEqual(pos.pits, Array(14).fill(7), "each pit starts with seven seeds");
+  assert.deepEqual(pos.stores, { w: 0, b: 0 });
+
+  assert.equal(congklak.play(pos, "8"), null, "there is no pit 8");
+  assert.equal(congklak.play(pos, "0"), null);
+  assert.equal(congklak.play(pos, "a"), null);
+
+  const first = congklak.replay([]);
+  assert.equal(congklak.play(first, "1"), "1");
+  assert.equal(first.stores.w, 1, "the last seed from pit 1 lands in the store");
+  assert.deepEqual(first.pits.slice(0, 7), [0, 8, 8, 8, 8, 8, 8], "pit 1 empties and the next pits gain a seed");
+  assert.equal(first.turn, "w", "landing in your own store is an extra turn");
+});
+
+test("Congklak captures the opposite pit when the last seed lands in your own empty pit", () => {
+  const pos = congklak.replay([]);
+  pos.pits = [4, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 5, 0, 0];
+  pos.turn = "w";
+  assert.equal(congklak.play(pos, "1"), "1");
+  assert.equal(pos.stores.w, 6, "the opposite pit's five seeds plus the last seed are captured");
+  assert.equal(pos.pits[4], 0, "the landing pit is emptied");
+  assert.equal(pos.pits[11], 0, "the opposite pit is emptied");
+  assert.equal(pos.turn, "b", "a capture does not grant an extra turn");
+});
+
+test("Congklak ends when a side starts a turn empty and sweeps leftovers", () => {
+  const pos = congklak.replay([]);
+  pos.pits = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  pos.turn = "w";
+  congklak.play(pos, "1");
+  assert.equal(pos.winner, "w");
+  assert.match(pos.result, /Player 1 collects more seeds/);
+  assert.deepEqual(congklak.ending(pos), { winner: "w", result: pos.result });
+  assert.deepEqual(pos.stores, { w: 1, b: 0 }, "the last capture is in the store and the sweep adds nothing");
+});
+
+test("Congklak draws 49-49 when the last capture levels the stores", () => {
+  const pos = congklak.replay([]);
+  pos.pits = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  pos.stores = { w: 48, b: 49 };
+  pos.turn = "w";
+  congklak.play(pos, "1");
+  assert.deepEqual(pos.stores, { w: 49, b: 49 });
+  assert.deepEqual(congklak.ending(pos), { winner: null, result: "Draw: 49-49." }, "a level store count still ends the game");
+  assert.deepEqual(congklak.moveNames(pos), [], "no move is legal once the game is done");
+});
+
+test("Congklak is selectable and plays through the game API", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    body: {
+      action: "create",
+      game_type: "congklak",
+      white: "human",
+      black: "human",
+      color_pref: "player 1",
+      visibility: "private",
+    },
+  });
+  assert.equal(created.json.ok, true, created.json.error);
+  assert.equal(created.json.game_name, "Congklak");
+  assert.deepEqual(created.json.seat_names, { w: "Player 1", b: "Player 2" });
+  const id = created.json.id;
+  const p1 = created.json.seat_tokens.w;
+  const p2 = (await call(handler, {
+    query: { g: id },
+    body: { action: "join", human: true, color: "player 2" },
+  })).json;
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: p1 } });
+  const started = (await call(handler, { query: { g: id }, body: { action: "ready", seat_token: p2.seat_token } })).json;
+  assert.equal(started.status, "playing");
+
+  const move = (token, text) => call(handler, { query: { g: id }, body: { action: "move", seat_token: token, move: text } });
+  const first = await move(p1, "1");
+  assert.equal(first.json.ok, true, first.json.error);
+  assert.equal(first.json.stores.w, 1, "pit 1 sends its last seed to Player 1's store");
+  assert.equal(first.json.turn, "w", "the store grants an extra turn");
+  assert.equal(first.json.last_move.pit, 1);
+  const outOfTurn = await move(p2.seat_token, "2");
+  assert.equal(outOfTurn.json.ok, false, "Player 2 cannot move during Player 1's extra turn");
+  assert.equal((await move(p1, "2")).json.ok, true);
+
+  const state = (await call(handler, { query: { g: id }, body: { action: "state" } })).json;
+  assert.deepEqual(state.history, ["1", "2"]);
+  assert.ok(Array.isArray(state.pits) && state.pits.length === 14);
+});
 
 /* A started heads-up poker game with known decks; returns the state and both seat tokens. */
 async function pokerGame(decks) {
@@ -923,7 +1015,7 @@ test("poker keeps its own leaderboard, separate from chess", async () => {
   const chess = (await leaderboard()).json;
   assert.equal(chess.game_type, "chess", "chess is the default leaderboard");
   assert.deepEqual(chess.leaderboard, [], "poker results never touch chess ratings");
-  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "connect-four"]);
+  assert.deepEqual(chess.game_types.map((t) => t.id), ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "connect-four", "congklak"]);
   assert.equal(await store.ratingFor("poker-one"), 1200, "the chess rating of a poker winner is unchanged");
   assert.equal((await leaderboard({ game: "nim" })).statusCode, 400);
 });
