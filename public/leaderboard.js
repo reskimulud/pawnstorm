@@ -6,6 +6,7 @@ const RULE = {
   "ultimate-tic-tac-toe": "An Ultimate Tic-Tac-Toe game is rated after 8 moves.",
   battleship: "A Battleship game is rated after 8 moves.",
   "connect-four": "A Connect Four game is rated after 8 moves.",
+  congklak: "A Congklak game is rated after 8 moves.",
 };
 const params = new URLSearchParams(location.search);
 let current = params.get("game") || "chess";
