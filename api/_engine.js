@@ -31,6 +31,7 @@ const seatTaken = (seat) => !!(seat && (seat.agent || seat.claimed || seat.seat_
 const seatOpen = (seat) => !!seat && !seatTaken(seat);
 const brief = (seat) => ({
   type: seat.type, agent: seat.agent, ready: !!seat.ready, webhook: !!seat.webhook, open: seatOpen(seat),
+  ...(seat.type === "human" && seat.name ? { name: seat.name } : {}),
   ...(seat.type === "bot" ? { bot_level: seat.bot_level } : {}),
 });
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest();
@@ -64,6 +65,15 @@ const issuedTokens = (s) => {
   delete s.__issued_tokens;
   return tokens;
 };
+
+const HUMAN_NAME_MAX = 24;
+/* A human display name is cosmetic: control characters go, whitespace collapses, the rest is capped. */
+function cleanHumanName(value) {
+  if (typeof value !== "string") return null;
+  const clean = value.replace(/[\u0000-\u001F\u007F-\u009F]/g, "").replace(/\s+/g, " ").trim();
+  if (!clean) return null;
+  return Array.from(clean).slice(0, HUMAN_NAME_MAX).join("").trim() || null;
+}
 
 function sanitizeComment(comment) {
   if (typeof comment !== "string") return null;
@@ -323,7 +333,12 @@ function pgnWithHeaders(s, { comments = false } = {}) {
 function replayRecord(s) {
   const seat = (color) => {
     const held = s.seats[color];
-    return { type: held.type, agent: held.agent || null, ready: true, claimed: seatTaken(held), ...(held.verified ? { verified: true } : {}), ...(held.bot_level ? { bot_level: held.bot_level } : {}) };
+    return {
+      type: held.type, agent: held.agent || null, ready: true, claimed: seatTaken(held),
+      ...(held.type === "human" && held.name ? { name: held.name } : {}),
+      ...(held.verified ? { verified: true } : {}),
+      ...(held.bot_level ? { bot_level: held.bot_level } : {}),
+    };
   };
   return {
     rev: s.rev || 0,
@@ -445,6 +460,8 @@ const create = (white = "human", black = "ai", options = {}) => {
     tokens[humanColor] = issueToken(creatorSeat);
     creatorSeat.ready = false;
     creatorSeat.claimed = true;
+    const name = cleanHumanName(options.name);
+    if (name) creatorSeat.name = name;
   }
   Object.defineProperty(s, "__owner_token", { value: ownerToken, enumerable: false, configurable: true });
   Object.defineProperty(s, "__issued_tokens", { value: tokens, enumerable: false, configurable: true });
@@ -510,7 +527,7 @@ async function safeWebhook(u, lookup = dns.promises.lookup) {
   }
 }
 
-async function join(s, { agent, color, webhook, lookup, human } = {}) {
+async function join(s, { agent, color, webhook, lookup, human, name } = {}) {
   if (!human && !validAgent(agent)) return { ok: false, error: "Invalid agent name. Use 1-32 letters, digits, '_', '.', or '-', and not 'human'." };
   if (!human && ["w", "b"].some((c) => s.seats[c].agent?.toLowerCase() === agent.toLowerCase())) {
     return { ok: false, error: "An agent may claim only one seat per game." };
@@ -540,8 +557,11 @@ async function join(s, { agent, color, webhook, lookup, human } = {}) {
     seat.type = "human";
     seat.agent = null;
     seat.claimed = true;
+    const cleanName = cleanHumanName(name);
+    if (cleanName) seat.name = cleanName; else delete seat.name;
   } else {
     seat.agent = agent;
+    delete seat.name;
   }
   seat.ready = false;
   if (hook) seat.webhook = hook;
@@ -557,11 +577,12 @@ async function join(s, { agent, color, webhook, lookup, human } = {}) {
   };
 }
 
-function ready(s, { seat_token, now = Date.now() } = {}) {
+function ready(s, { seat_token, name, now = Date.now() } = {}) {
   if (statusOf(s) !== "lobby") return { ok: false, error: "Game is not in the lobby." };
   const color = ["w", "b"].find((c) => validSeatToken(s.seats[c], seat_token));
   if (!color) return { ok: false, error: "Invalid or missing seat_token." };
   if (!s.seats[color].agent && !s.seats[color].claimed) return { ok: false, error: "Claim the seat before marking it ready." };
+  if (name !== undefined && s.seats[color].type === "human") setSeatName(s.seats[color], name);
   s.seats[color].ready = true;
   s.rev = (s.rev || 0) + 1;
   const started = s.auto_start && ["w", "b"].every((c) => (s.seats[c].agent || s.seats[c].claimed) && s.seats[c].ready);
@@ -595,9 +616,31 @@ function leave(s, { seat_token } = {}) {
   delete seat.webhook_secret;
   delete seat.seat_token_hash;
   delete seat.claimed;
+  delete seat.name;
   seat.ready = false;
   s.rev = (s.rev || 0) + 1;
   return { ok: true, left: color };
+}
+
+function setSeatName(seat, value) {
+  const name = cleanHumanName(value);
+  if (name) seat.name = name; else delete seat.name;
+}
+
+/* A human seat holder may set or clear the cosmetic display name while the game is live. */
+function setName(s, { seat_token, name } = {}) {
+  if (statusOf(s) === "finished") return { ok: false, error: "Game is over." };
+  const color = seatColor(s, seat_token);
+  if (!color) return { ok: false, error: "Invalid or missing seat_token." };
+  const seat = s.seats[color];
+  if (seat.type !== "human" || !seatTaken(seat)) {
+    return { ok: false, error: "Only a claimed human seat can set a display name." };
+  }
+  const before = seat.name || null;
+  setSeatName(seat, name);
+  const after = seat.name || null;
+  if (after !== before) s.rev = (s.rev || 0) + 1;
+  return { ok: true, name: after };
 }
 
 function start(s, { owner_token, now = Date.now() } = {}) {
@@ -847,5 +890,5 @@ module.exports = {
   create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw, seatsFor, build,
   makeMove, botPlay, RequestError, resign, newGame, pgnWithHeaders, replayRecord, replayFrames,
   safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome, seatOpen,
-  resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME, validGameType, gameOf,
+  resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME, validGameType, gameOf, setName,
 };

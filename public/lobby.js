@@ -1,5 +1,9 @@
 const $ = (id) => document.getElementById(id);
 const tokenKey = (id) => `pawnstorm:seat:${id}`;
+const NAME_KEY = "pawnstorm:human-name";
+const humanName = () => {
+  try { return localStorage.getItem(NAME_KEY) || ""; } catch (e) { return ""; }
+};
 const legacyGameId = new URLSearchParams(location.search).get("g");
 if (legacyGameId) location.replace(`play.html?g=${encodeURIComponent(legacyGameId)}`);
 
@@ -87,7 +91,9 @@ async function quickMatch() {
   button.textContent = "Creating…";
   say("");
   try {
-    const out = await post({ action: "create", white: "human", black: "ai", visibility: "public", rated: false });
+    const body = { action: "create", white: "human", black: "ai", visibility: "public", rated: false };
+    if (humanName()) body.name = humanName();
+    const out = await post(body);
     save(out.id, out);
     location.href = `play.html?g=${out.id}`;
   } catch (e) {
@@ -104,7 +110,9 @@ async function friendMatch() {
   button.textContent = "Creating…";
   say("");
   try {
-    const out = await post({ action: "create", white: "human", black: "human", color_pref: "random", visibility: "private", rated: false });
+    const body = { action: "create", white: "human", black: "human", color_pref: "random", visibility: "private", rated: false };
+    if (humanName()) body.name = humanName();
+    const out = await post(body);
     save(out.id, out);
     location.href = `play.html?g=${out.id}`;
   } catch (e) {
@@ -179,6 +187,7 @@ async function createLobby() {
     auto_start: $("auto-start").checked,
   };
   if (val("white") === "bot" || val("black") === "bot") body.bot_level = val("bot-level");
+  if ((val("white") === "human" || val("black") === "human") && humanName()) body.name = humanName();
   if (control !== "default") body.time_control = control === "none" ? null : TIME_CONTROLS[control];
   const button = $("create");
   button.disabled = true;
@@ -200,10 +209,12 @@ async function join(id, button) {
   button.textContent = "Joining…";
   say("");
   try {
+    const body = { action: "join", human: true, color: "any" };
+    if (humanName()) body.name = humanName();
     const r = await fetch(`/api/game?g=${encodeURIComponent(id)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "join", human: true, color: "any" }),
+      body: JSON.stringify(body),
     });
     const out = await r.json();
     if (!out.ok) throw new Error(out.error || "Could not join this room.");
@@ -330,12 +341,12 @@ function resultText(entry) {
   if (entry.draw) return "Draw";
   const winner = entry.winner === "w" ? entry.white : entry.black;
   const seat = entry.seat_names?.[entry.winner] || COLOR_NAME[entry.winner];
-  return `${winner?.agent || (winner?.type === "human" ? "A human" : seat)} won`;
+  return `${winner?.agent || (winner?.type === "human" ? (winner?.name || "A human") : seat)} won`;
 }
 
 function playerText(entry, color) {
   const seat = color === "w" ? entry.white : entry.black;
-  return seat?.agent || (seat?.type === "human" ? "Human" : "Agent");
+  return seat?.agent || (seat?.type === "human" ? (seat?.name || "Human") : "Agent");
 }
 
 function renderHistory(entries) {

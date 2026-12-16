@@ -304,6 +304,97 @@ test("one device can hold both human seats", async () => {
   assert.equal(E.makeMove(s, { seat_token: tokens.b, move: "e5" }).ok, true);
 });
 
+test("human display names are cleaned, kept to human seats, and can change later", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    body: { action: "create", white: "human", black: "human", color_pref: "white", rated: false, name: "  Ada \u0007  Lovelace  " },
+  });
+  assert.equal(created.json.seats.w.name, "Ada Lovelace");
+  assert.equal(created.json.seats.b.name, undefined);
+  const id = created.json.id;
+  const white = created.json.seat_tokens.w;
+
+  const friend = (await call(handler, { query: { g: id }, body: { action: "join", human: true, color: "black", name: "Grace" } })).json;
+  assert.equal(friend.ok, true, friend.error);
+  assert.equal(friend.seats.b.name, "Grace");
+  const black = friend.seat_token;
+
+  const before = (await call(handler, { method: "GET", query: { g: id } })).json.rev;
+  const renamed = (await call(handler, { query: { g: id }, body: { action: "set_name", seat_token: black, name: "  Grace   Hopper\n" } })).json;
+  assert.equal(renamed.ok, true, renamed.error);
+  assert.equal(renamed.name, "Grace Hopper");
+  assert.equal(renamed.seats.b.name, "Grace Hopper");
+  assert.equal(renamed.rev, before + 1);
+
+  const long = (await call(handler, { query: { g: id }, body: { action: "set_name", seat_token: white, name: "abcdefghijklmnopqrstuvwxyz0123456789" } })).json;
+  assert.equal(long.name, "abcdefghijklmnopqrstuvwx");
+  assert.equal(long.seats.w.name, "abcdefghijklmnopqrstuvwx");
+
+  const readyNamed = (await call(handler, { query: { g: id }, body: { action: "ready", seat_token: black, name: "Grace Hopper" } })).json;
+  assert.equal(readyNamed.ok, true, readyNamed.error);
+  assert.equal(readyNamed.seats.b.name, "Grace Hopper");
+
+  const cleared = (await call(handler, { query: { g: id }, body: { action: "set_name", seat_token: black, name: "   " } })).json;
+  assert.equal(cleared.ok, true);
+  assert.equal(cleared.name, null);
+  assert.equal(cleared.seats.b.name, undefined);
+
+  await call(handler, { query: { g: id }, body: { action: "set_name", seat_token: black, name: "Leaving" } });
+  const left = (await call(handler, { query: { g: id }, body: { action: "leave", seat_token: black } })).json;
+  assert.equal(left.ok, true, left.error);
+  assert.equal(left.seats.b.name, undefined, "a new human in the seat does not inherit the old name");
+  assert.equal(left.seats.b.open, true);
+
+  const agentRoom = await call(handler, { body: { action: "create", white: "ai", black: "ai", rated: false } });
+  const agentId = agentRoom.json.id;
+  const agent = (await call(handler, { query: { g: agentId }, body: { action: "join", agent: "named-agent", color: "white", name: "Sneaky" } })).json;
+  assert.equal(agent.ok, true, agent.error);
+  assert.equal(agent.seats.w.name, undefined, "agents cannot take a display name");
+  const blocked = (await call(handler, { query: { g: agentId }, body: { action: "set_name", seat_token: agent.seat_token, name: "Sneaky" } })).json;
+  assert.equal(blocked.ok, false);
+  assert.match(blocked.error, /human seat/);
+  const agentReady = (await call(handler, { query: { g: agentId }, body: { action: "ready", seat_token: agent.seat_token, name: "Sneaky" } })).json;
+  assert.equal(agentReady.ok, true, agentReady.error);
+  assert.equal(agentReady.seats.w.name, undefined);
+
+  const vsBot = await call(handler, { body: { action: "create", white: "human", black: "bot", bot_level: "easy", name: "Bot Fighter" } });
+  assert.equal(vsBot.json.status, "playing");
+  assert.equal(vsBot.json.seats.w.name, "Bot Fighter");
+  assert.equal(vsBot.json.seats.b.name, undefined);
+});
+
+test("recorded replays keep human display names", async () => {
+  const store = new MemoryStore();
+  const handler = createGameHandler({ store, waitUntil: () => {} });
+  const created = await call(handler, {
+    body: { action: "create", white: "human", black: "human", color_pref: "white", visibility: "public", rated: false, record_history: true, name: "Ada" },
+  });
+  const id = created.json.id;
+  const white = created.json.seat_tokens.w;
+  const friend = (await call(handler, { query: { g: id }, body: { action: "join", human: true, color: "black", name: "Grace" } })).json;
+  const black = friend.seat_token;
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: white } });
+  await call(handler, { query: { g: id }, body: { action: "ready", seat_token: black } });
+  await call(handler, { query: { g: id }, body: { action: "move", seat_token: white, move: "e4" } });
+  await call(handler, { query: { g: id }, body: { action: "move", seat_token: black, move: "e5" } });
+  const resigned = await call(handler, { query: { g: id }, body: { action: "resign", seat_token: black } });
+  assert.equal(resigned.json.status, "finished");
+  const late = (await call(handler, { query: { g: id }, body: { action: "set_name", seat_token: black, name: "Late" } })).json;
+  assert.equal(late.ok, false, "a finished game rejects name changes");
+  for (let i = 0; i < 3; i++) await call(handler, { method: "GET", query: { g: id } });
+
+  const replay = await call(handler, { method: "GET", query: { g: id, replay: "1" } });
+  assert.equal(replay.statusCode, 200);
+  assert.equal(replay.json.frames.length, 3);
+  assert.equal(replay.json.frames[0].seats.w.name, "Ada");
+  assert.equal(replay.json.frames[0].seats.b.name, "Grace");
+  assert.equal(replay.json.frames[2].seats.w.name, "Ada");
+  const saved = (await store.replayList())[0];
+  assert.equal(saved.white.name, "Ada");
+  assert.equal(saved.black.name, "Grace");
+});
+
 test("a move from the other seat says 'Not your turn' instead of naming the opponent", async () => {
   const s = E.create("ai", "ai");
   const white = await E.join(s, { agent: "white-ai", color: "white" });

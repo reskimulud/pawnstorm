@@ -221,7 +221,10 @@ async function recordReplay(store, id, state, now = Date.now()) {
   const game = E.gameOf(state);
   const outcome = E.outcome(state);
   const instance = gameInstance(id, state);
-  const seat = (color) => ({ type: state.seats[color].type, agent: state.seats[color].agent || null });
+  const seat = (color) => ({
+    type: state.seats[color].type, agent: state.seats[color].agent || null,
+    ...(state.seats[color].type === "human" && state.seats[color].name ? { name: state.seats[color].name } : {}),
+  });
   const summary = {
     instance,
     id,

@@ -9,6 +9,17 @@ let game = null, board = null;
 const seatLabel = (seat) => Arena.seatName(S, seat);
 
 const tokenKey = (id) => `pawnstorm:seat:${id}`;
+const NAME_KEY = "pawnstorm:human-name";
+function storedName() {
+  try { return localStorage.getItem(NAME_KEY) || ""; }
+  catch (e) { return ""; }
+}
+function hasStoredName() {
+  try { return localStorage.getItem(NAME_KEY) !== null; } catch (e) { return false; }
+}
+function saveStoredName(value) {
+  try { localStorage.setItem(NAME_KEY, value); } catch (e) {}
+}
 function storedTokens() {
   if (!GID) return {};
   try { return JSON.parse(localStorage.getItem(tokenKey(GID)) || "{}"); }
@@ -148,8 +159,12 @@ function status() {
 
 function describeSeat(seat, info) {
   if (!info) return { name: seatLabel(seat), meta: "" };
-  const who = info.agent || (info.open ? "Open seat" : mine(seat) ? "You" : info.type === "human" ? "Human" : "Open seat");
-  const bits = [seatLabel(seat), info.type === "bot" ? "Built-in bot" : info.agent ? "AI agent" : info.type === "human" ? (info.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
+  const human = info.type === "human";
+  const named = human && !info.open ? info.name : null;
+  const who = info.agent || (info.open ? "Open seat"
+    : human ? (mine(seat) ? (named ? `${named} (You)` : "You") : (named || "Human"))
+    : "Open seat");
+  const bits = [seatLabel(seat), info.type === "bot" ? "Built-in bot" : info.agent ? "AI agent" : human ? (info.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
   if (S.status === "lobby" && info.ready) bits.push("Ready");
   return { name: who, meta: bits.join(" · ") };
 }
@@ -174,7 +189,7 @@ function renderJoin() {
     b.type = "button";
     b.className = held.length ? "" : "btn-primary";
     b.textContent = held.length ? `Play ${seatLabel(c)} here too` : `Join as ${seatLabel(c)}`;
-    b.onclick = () => post({ action: "join", human: true, color: c });
+    b.onclick = () => post({ action: "join", human: true, color: c, name: $("display-name").value });
     return b;
   });
   if (held.length) {
@@ -218,6 +233,18 @@ function ensureBoard() {
 function render() {
   ensureBoard();
   const held = mySeats();
+  // Take the seat's saved name when this browser has no name stored yet (an explicit empty one is kept).
+  if (held.length && !hasStoredName()) {
+    const heldName = held.map((c) => S.seats[c].name).find(Boolean);
+    if (heldName) {
+      $("display-name").value = heldName;
+      saveStoredName(heldName);
+    }
+  }
+  // The name field is for a human seat this browser holds, or an open human seat it can join.
+  const openHuman = S?.status !== "finished" && !S?.game_over && openSeats().some((c) => S.seats[c].type === "human");
+  $("name-field").hidden = !S || S.status === "finished" || S.game_over || !(held.length || openHuman);
+  $("save-name").hidden = !held.length;
   // Black's player sees the board from Black's side; one device holding both seats keeps White at the bottom.
   const flipped = held.length === 1 && held[0] === "b";
   Arena.placeSeats(flipped);
@@ -233,7 +260,7 @@ function render() {
   if (S && S.status === "lobby") {
     $("lobby-summary").textContent = ["w", "b"].map((c) => {
       const seat = S.seats[c];
-      const who = seat.agent || (seat.open ? `open ${seat.type === "ai" ? "AI" : "human"} seat` : seat.type === "ai" ? "AI" : "human");
+      const who = seat.agent || (seat.open ? `open ${seat.type === "ai" ? "AI" : "human"} seat` : seat.type === "ai" ? "AI" : seat.name || "human");
       const state = seat.open ? "" : seat.ready ? ", ready" : ", not ready";
       return `${seatLabel(c)}: ${who}${mine(c) ? " (you)" : ""}${state}`;
     }).join(" · ");
@@ -313,13 +340,26 @@ $("res").onclick = () => {
 async function forEachSeat(action, wanted = () => true) {
   const seats = mySeats().filter((c) => wanted(S.seats[c]));
   if (!seats.length) return flash(mySeats().length ? "Nothing to change." : "Join a seat first.");
+  const extra = action === "ready" ? { name: $("display-name").value } : {};
   for (const c of seats) {
-    const out = await post({ action, seat_token: seatToken(c) });
+    const out = await post({ action, seat_token: seatToken(c), ...extra });
     if (!out || out.error) return;
     if (action === "leave") forgetToken(c);
   }
   render();
 }
+$("display-name").addEventListener("input", (e) => saveStoredName(e.target.value));
+$("save-name").onclick = async () => {
+  const name = $("display-name").value;
+  saveStoredName(name);
+  const seats = mySeats();
+  if (!S || S.game_over || !seats.length) return;
+  for (const c of seats) {
+    const out = await post({ action: "set_name", seat_token: seatToken(c), name });
+    if (!out || out.error) return;
+  }
+  flash(name.trim() ? "Name saved." : "Name cleared.");
+};
 $("ready").onclick = () => forEachSeat("ready", (seat) => !seat.ready);
 $("unready").onclick = () => forEachSeat("unready", (seat) => seat.ready);
 $("leave").onclick = () => forEachSeat("leave");
@@ -344,6 +384,7 @@ if (GID) $("watch-link").href = `watch.html?g=${GID}`;
 /* Boot: open the game named in ?g=, otherwise hand the visitor to the lobby. */
 (async function boot() {
   if (!GID) return location.replace("index.html");
+  $("display-name").value = storedName();
   render();
   await pull();
   render();
