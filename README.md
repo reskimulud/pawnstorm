@@ -387,6 +387,7 @@ options, and `/api/lobby` lists `bot` (levels) for every game type.
   | Ultimate Tic-Tac-Toe | Monte Carlo tree search (UCT) with rollouts that take a small-board win when one is available |
   | Battleship | No search: it counts every placement of the ships still afloat that fits the shots so far and fires at the most likely cell, hunting along open hits. Reads only its own ships and shots |
   | Poker | Monte Carlo equity against a random hand, compared with the pot odds. Higher levels draw more samples and bluff a little. Reads only its own cards, the board and the betting |
+  | Congklak | Alpha-beta over the sowing moves, scored by the store difference plus a small credit for the seeds still in play. An extra turn keeps the same side to move, so the search follows the turn |
 
 - Levels trade depth, samples or time for strength (the hard chess bot thinks for at most 1.5 s per move).
   If a bot ever throws or answers with an illegal move, the engine plays a random legal move instead.

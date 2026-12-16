@@ -11,6 +11,7 @@ const connectFourBot = require("../api/_bots/connect-four");
 const ultimateBot = require("../api/_bots/ultimate-tic-tac-toe");
 const battleshipBot = require("../api/_bots/battleship");
 const pokerBot = require("../api/_bots/poker");
+const congklakBot = require("../api/_bots/congklak");
 const mod = require("../public/chess.js");
 const Chess = mod.Chess || mod;
 
@@ -19,6 +20,7 @@ const connectFour = getGame("connect-four");
 const ultimate = getGame("ultimate-tic-tac-toe");
 const battleship = getGame("battleship");
 const poker = getGame("poker");
+const congklak = getGame("congklak");
 
 /* A deterministic random source, so a failing run can be repeated. */
 function seeded(seed) {
@@ -235,6 +237,36 @@ test("the poker bot folds junk to a big bet and calls with a strong hand", () =>
   });
   assert.equal(pokerBot.choose(poker, setup(["2h", "3s"], ["Ks", "Kd", "9h", "9c", "Qs"]), { color: "w", level: "hard", random }), "fold");
   assert.match(pokerBot.choose(poker, setup(["Ah", "As"], ["Ac", "Ad", "9h", "9c", "Qs"]), { color: "w", level: "hard", random }), /^(call|raise \d+)$/);
+});
+
+/* ---------- Congklak ---------- */
+
+test("the Congklak bot plays a whole game without changing the live position", () => {
+  for (const level of ["easy", "medium", "hard"]) {
+    const pos = congklak.replay([]);
+    const random = seeded(4);
+    while (!congklak.ending(pos)) {
+      const before = JSON.stringify(pos);
+      const choice = congklakBot.choose(congklak, pos, { color: pos.turn, level, random });
+      assert.equal(JSON.stringify(pos), before, `${level}: choose() changed the position`);
+      assert.ok(congklak.play(pos, choice), `${level}: illegal '${choice}'`);
+    }
+    assert.equal(pos.stores.w + pos.stores.b, 98, `${level}: every seed ends in a store`);
+  }
+});
+
+test("a harder Congklak bot beats an easier one from either side", () => {
+  const play = (first, second) => {
+    const pos = congklak.replay([]);
+    const random = seeded(5);
+    while (!congklak.ending(pos)) {
+      const level = pos.turn === "w" ? first : second;
+      congklak.play(pos, congklakBot.choose(congklak, pos, { color: pos.turn, level, random }));
+    }
+    return congklak.ending(pos).winner;
+  };
+  assert.equal(play("medium", "easy"), "w");
+  assert.equal(play("easy", "medium"), "b");
 });
 
 /* ---------- Engine and API ---------- */

@@ -17,6 +17,7 @@ const BOTS = new Map([
   ["ultimate-tic-tac-toe", require("./ultimate-tic-tac-toe")],
   ["battleship", require("./battleship")],
   ["poker", require("./poker")],
+  ["congklak", require("./congklak")],
 ]);
 
 const getBot = (gameId) => BOTS.get(gameId) || null;
