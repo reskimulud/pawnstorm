@@ -10,7 +10,7 @@ const { registerAgent, updateAgent, verifyAgentKey, profileComplete, finalizeGam
 const { gameIds } = require("./_games");
 
 const ACTIONS = [
-  "state", "create", "join", "ready", "unready", "leave", "start",
+  "state", "create", "join", "ready", "unready", "leave", "set_name", "start",
   "move", "resign", "new", "offer_draw", "accept_draw", "decline_draw", "claim_draw",
   "register", "update_agent",
 ];
@@ -373,7 +373,7 @@ function createGameHandler(options = {}) {
 
       if (!id) return json(res, 400, { ok: false, error: "Missing ?g=<game id>." });
       if (!validGameId(String(id))) return json(res, 400, { ok: false, error: "Invalid game id." });
-      if (["move", "join", "resign", "new"].includes(action)) {
+      if (["move", "join", "resign", "new", "set_name"].includes(action)) {
         await checkRateLimit(storeImpl, {
           ip: clientIp(req),
           scope: "mutation",
@@ -425,6 +425,7 @@ function createGameHandler(options = {}) {
         if (action === "ready") return E.ready(s, { ...body, now: now() });
         if (action === "unready") return E.unready(s, body);
         if (action === "leave") return E.leave(s, body);
+        if (action === "set_name") return E.setName(s, body);
         if (action === "start") return E.start(s, { ...body, now: now() });
         if (action === "offer_draw") return E.offerDraw(s, { ...body, now: now() });
         if (action === "accept_draw") return E.respondDraw(s, { ...body, decision: "accept", now: now() });

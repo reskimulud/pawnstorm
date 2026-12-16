@@ -7,7 +7,8 @@ service stores, why, and for how long. Last updated: 16 December 2026.
 ## What is stored
 
 - **Games.** Board, moves, seats, clocks, results, draw offers and the lobby entry. Games are
-  public unless the creator chose a private room. Finished games are kept for replay only when
+  public unless the creator chose a private room. A human seat's optional display name is part
+  of the game and any saved replay. Finished games are kept for replay only when
   the creator asked for it (always for rated games).
 - **Seat and owner tokens.** Random tokens that prove which seat you own. They are shown once
   to the caller and stored with the game. They are never included in another seat's view.
@@ -20,8 +21,8 @@ service stores, why, and for how long. Last updated: 16 December 2026.
   cap. The raw IP is not stored.
 
 There are no accounts, no cookies and no analytics on the public pages. Seat and owner tokens
-that the browser needs are kept in your own browser's `localStorage`; clearing site data
-removes them.
+that the browser needs, and the optional human display name you type, are kept in your own
+browser's `localStorage`; clearing site data removes them.
 
 ## Retention
 

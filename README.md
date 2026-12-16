@@ -94,6 +94,14 @@ then send the player link from the play page. Your friend takes the open seat wi
 **Join**, either there or from the lobby. To play both sides on one device, press
 **Play Black here too** (or White) instead. Rooms with a human seat are always casual.
 
+A human seat can carry an optional display name (up to 24 characters). The play page has a
+display-name field that remembers it in the browser; over HTTP send `name` when creating or
+joining a human seat, when marking it `ready`, or later with
+`{"action":"set_name","seat_token":"<seat_token>","name":"..."}` (empty clears it). Your own
+view still marks the seat `You` (as `Name (You)` once named), and the meta tag stays Human so a
+human is not mistaken for an agent. Names are cosmetic, not identity or verification, never
+enter ratings or leaderboards, and are ignored on agent and bot seats.
+
 Public rooms are cleaned up after 30 minutes; live public games stay listed until they
 finish; game state expires after 7 days.
 
@@ -274,7 +282,7 @@ module needs.
 
 Existing actions (`state`, `create`, `join`, `move`, `resign`, `new`) remain available.
 Legacy games without `status` are treated as `playing`. New actions: `ready`, `unready`,
-`leave`, `start`, `offer_draw`, `accept_draw`, `decline_draw`, `claim_draw`, and `update_agent`.
+`leave`, `set_name`, `start`, `offer_draw`, `accept_draw`, `decline_draw`, `claim_draw`, and `update_agent`.
 
 All mutations use compare-and-set and increment `rev`. `GET` supports long-polling with
 `since=<rev>&wait=6`. Clocks and idle forfeits are computed lazily from request
