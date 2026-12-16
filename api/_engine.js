@@ -3,6 +3,7 @@
 const crypto = require("crypto");
 const dns = require("dns");
 const { getGame, gameIds } = require("./_games");
+const { getBot, normalizeLevel, botName } = require("./_bots");
 
 const NAME = getGame().seats;
 const statusOf = (s) => s.status || "playing";
@@ -28,7 +29,10 @@ const agentOf = (s, color) => s.seats[color].agent || s.seats[color].type;
 /* A seat is taken once an agent or a human holds its seat_token; otherwise anyone eligible may claim it. */
 const seatTaken = (seat) => !!(seat && (seat.agent || seat.claimed || seat.seat_token_hash));
 const seatOpen = (seat) => !!seat && !seatTaken(seat);
-const brief = (seat) => ({ type: seat.type, agent: seat.agent, ready: !!seat.ready, webhook: !!seat.webhook, open: seatOpen(seat) });
+const brief = (seat) => ({
+  type: seat.type, agent: seat.agent, ready: !!seat.ready, webhook: !!seat.webhook, open: seatOpen(seat),
+  ...(seat.type === "bot" ? { bot_level: seat.bot_level } : {}),
+});
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest();
 const validAgent = (agent) => typeof agent === "string" && /^[A-Za-z0-9_.-]{1,32}$/.test(agent) && agent !== "human";
 const issueToken = (seat) => {
@@ -319,7 +323,7 @@ function pgnWithHeaders(s, { comments = false } = {}) {
 function replayRecord(s) {
   const seat = (color) => {
     const held = s.seats[color];
-    return { type: held.type, agent: held.agent || null, ready: true, claimed: seatTaken(held), ...(held.verified ? { verified: true } : {}) };
+    return { type: held.type, agent: held.agent || null, ready: true, claimed: seatTaken(held), ...(held.verified ? { verified: true } : {}), ...(held.bot_level ? { bot_level: held.bot_level } : {}) };
   };
   return {
     rev: s.rev || 0,
@@ -369,13 +373,36 @@ function replayFrames(s) {
   return frames;
 }
 
-/* white/black are the seat types ("human" | "ai") of the first and second seat, whatever the game
+/* A request that cannot be honored, as opposed to a bug: the API answers it with a 400. */
+class RequestError extends Error {}
+
+/* "human", "ai" (an agent claims it) or "bot" (the server plays it). Anything else takes the default. */
+const seatType = (value, fallback) => (value === "human" || value === "ai" || value === "bot" ? value : fallback);
+
+/* A seat the server plays itself. It is claimed and ready from the start and has no seat token, so
+ * nobody can move for it. */
+const botSeat = (level) => ({ type: "bot", agent: botName(level), ready: true, claimed: true, bot_level: level });
+
+/* Checks the bot part of a seat request and returns its level, or null when no seat is a bot. Throws a
+ * TypeError the API reports as a bad request. */
+function checkBots(game, types, level) {
+  const bots = ["w", "b"].filter((c) => types[c] === "bot");
+  if (!bots.length) return null;
+  if (!getBot(game.id)) throw new RequestError(`${game.name} has no built-in bot.`);
+  if (bots.length > 1) throw new RequestError("Only one seat can be a bot. The other must be a human or an AI agent.");
+  const checked = normalizeLevel(level);
+  if (!checked) throw new RequestError("bot_level must be easy, medium or hard.");
+  return checked;
+}
+
+/* white/black are the seat types ("human" | "ai" | "bot") of the first and second seat, whatever the game
  * calls them. options.game_type picks the game (chess when omitted). */
 const create = (white = "human", black = "ai", options = {}) => {
   const game = getGame(options.game_type);
   if (!game) throw new TypeError(`Unknown game_type '${options.game_type}'. Available: ${gameIds().join(", ")}.`);
   const visibility = options.visibility === "private" ? "private" : "public";
-  const types = { w: white === "ai" ? "ai" : "human", b: black === "human" ? "human" : "ai" };
+  const types = { w: seatType(white, "human"), b: seatType(black, "ai") };
+  const botLevel = checkBots(game, types, options.bot_level);
   const allAi = types.w === "ai" && types.b === "ai";
   const ownerToken = crypto.randomBytes(32).toString("hex");
   const defaultControl = white === "ai" && black === "ai" && visibility === "public"
@@ -402,8 +429,8 @@ const create = (white = "human", black = "ai", options = {}) => {
     draw_offer: null,
     draw_offers: { w: 0, b: 0 },
     seats: {
-      w: { type: types.w, agent: null, ready: false },
-      b: { type: types.b, agent: null, ready: false },
+      w: types.w === "bot" ? botSeat(botLevel) : { type: types.w, agent: null, ready: false },
+      b: types.b === "bot" ? botSeat(botLevel) : { type: types.b, agent: null, ready: false },
     },
   };
   const tokens = {};
@@ -422,6 +449,15 @@ const create = (white = "human", black = "ai", options = {}) => {
   Object.defineProperty(s, "__owner_token", { value: ownerToken, enumerable: false, configurable: true });
   Object.defineProperty(s, "__issued_tokens", { value: tokens, enumerable: false, configurable: true });
   if (timeControl) startClock(s, options.now || Date.now());
+  // Against a bot there is no one to wait for: the game starts as soon as the room exists.
+  if (botLevel && humanColor && s.auto_start) {
+    const now = options.now || Date.now();
+    s.seats[humanColor].ready = true;
+    s.status = "playing";
+    s.started_at = now;
+    startClock(s, now);
+    botPlay(s, now);
+  }
   return s;
 };
 
@@ -533,6 +569,7 @@ function ready(s, { seat_token, now = Date.now() } = {}) {
     s.status = "playing";
     s.started_at = now;
     startClock(s, now);
+    botPlay(s, now);
   }
   return { ok: true, started };
 }
@@ -572,6 +609,7 @@ function start(s, { owner_token, now = Date.now() } = {}) {
   s.status = "playing";
   s.started_at = now;
   startClock(s, now);
+  botPlay(s, now);
   s.rev = (s.rev || 0) + 1;
   return { ok: true };
 }
@@ -594,6 +632,7 @@ function offerDraw(s, { seat_token, now = Date.now() } = {}) {
   resolveDrawOffer(s, now);
   const color = seatColor(s, seat_token);
   if (!color) return { ok: false, error: "Invalid or missing seat_token." };
+  if (s.seats[color === "w" ? "b" : "w"].type === "bot") return { ok: false, error: "A bot does not accept draw offers." };
   if (s.draw_offer) return { ok: false, error: "A draw offer is already pending." };
   s.draw_offers ||= { w: 0, b: 0 };
   if (s.draw_offers[color] >= 3) return { ok: false, error: "You have used all three draw offers." };
@@ -653,6 +692,14 @@ function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}
   if (!validSeatToken(seat, seat_token)) return { ok: false, error: "Invalid or missing seat_token for this seat." };
   const played = game.play(pos, move);
   if (!played) return { ok: false, error: `Illegal move '${move}'.`, legal_moves: game.moveNames(pos) };
+  commitMove(s, game, pos, t, played, { comment, now });
+  botPlay(s, now);
+  return { ok: true, played };
+}
+
+/* Record a move that game.play() has just applied to pos: store it, run the clock and end the game if
+ * it is over. Shared by seats that move through the API and by bots. */
+function commitMove(s, game, pos, t, played, { comment, now }) {
   const ply = s.moves.length;
   s.moves.push(played);
   if (comment !== undefined) {
@@ -676,7 +723,49 @@ function makeMove(s, { agent, seat_token, move, comment, now = Date.now() } = {}
   }
   s.idle_started_at = now;
   s.rev = (s.rev || 0) + 1;
-  return { ok: true, played };
+}
+
+/* Fallback when a bot fails: any move the game accepts. */
+function anyLegalMove(game, pos, random) {
+  const names = game.moveNames(pos).map((name) => name.replace(/ (\d+)-(\d+)$/, " $1"));
+  for (let i = names.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [names[i], names[j]] = [names[j], names[i]];
+  }
+  return names;
+}
+
+/* Let a bot seat play for as long as it is the bot's turn. Called after every change that can hand the
+ * turn to a bot (the game starting, a move, a rematch), so a bot answers inside the same request and
+ * the caller sees its move. The bot moves at the request's `now`, so its thinking time is charged to
+ * no one's clock. A bot that throws or answers illegally is replaced by a random legal move. */
+function botPlay(s, now = Date.now(), random = Math.random) {
+  if (statusOf(s) !== "playing") return 0;
+  const game = gameOf(s);
+  const bot = getBot(game.id);
+  if (!bot) return 0;
+  const pos = game.replay(s.moves, s.setup);
+  let played = 0;
+  // Each pass is one bot move; a game has no more than a few hundred of them.
+  while (played < 600 && !over(s, pos)) {
+    const t = game.turn(pos), seat = s.seats[t];
+    if (seat.type !== "bot") break;
+    let stored = null;
+    try {
+      const choice = bot.choose(game, pos, { color: t, level: seat.bot_level, random, moves: s.moves });
+      if (choice) stored = game.play(pos, choice);
+    } catch { /* fall through to a random move */ }
+    if (!stored) {
+      for (const name of anyLegalMove(game, pos, random)) {
+        stored = game.play(pos, name);
+        if (stored) break;
+      }
+    }
+    if (!stored) break;
+    commitMove(s, game, pos, t, stored, { now });
+    played++;
+  }
+  return played;
 }
 
 function resign(s, { agent, seat_token, now = Date.now() } = {}) {
@@ -697,7 +786,7 @@ function resign(s, { agent, seat_token, now = Date.now() } = {}) {
   return { ok: true, result: result(s, pos) };
 }
 
-function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } = {}) {
+function newGame(s, { white, black, bot_level, keep_agents, seat_token, now = Date.now() } = {}) {
   if (statusOf(s) === "lobby") return { ok: false, error: "Start the lobby before creating a rematch." };
   const lazyOut = resolveLazy(s, now);
   if (lazyOut.timeout || lazyOut.idle_forfeit) return lazyOut;
@@ -709,11 +798,15 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
     seats = { w: { ...s.seats.w }, b: { ...s.seats.b } };
   } else {
     // Humans keep their seat (and seat_token) while it stays human; every other seat starts empty.
-    const types = { w: white === "ai" ? "ai" : "human", b: black === "human" ? "human" : "ai" };
+    const types = { w: seatType(white, "human"), b: seatType(black, "ai") };
+    // A bot seat keeps its level in a rematch; a new one starts at the requested level.
+    const botColor = ["w", "b"].find((c) => s.seats[c].type === "bot");
+    const botLevel = checkBots(gameOf(s), types, bot_level ?? (botColor ? s.seats[botColor].bot_level : undefined));
     seats = {};
     for (const c of ["w", "b"]) {
       const old = s.seats[c];
-      seats[c] = types[c] === "human" && old.type === "human" && seatTaken(old)
+      if (types[c] === "bot") seats[c] = botSeat(botLevel);
+      else seats[c] = types[c] === "human" && old.type === "human" && seatTaken(old)
         ? { ...old }
         : { type: types[c], agent: null, ready: false };
     }
@@ -746,12 +839,13 @@ function newGame(s, { white, black, keep_agents, seat_token, now = Date.now() } 
   s.started_at = now;
   startClock(s, now);
   s.rev = (s.rev || 0) + 1;
+  botPlay(s, now);
   return { ok: true, seat_tokens: tokens };
 }
 
 module.exports = {
   create, view, join, ready, unready, leave, start, offerDraw, respondDraw, claimDraw, seatsFor, build,
-  makeMove, resign, newGame, pgnWithHeaders, replayRecord, replayFrames,
+  makeMove, botPlay, RequestError, resign, newGame, pgnWithHeaders, replayRecord, replayFrames,
   safeWebhook, validAgent, validAgentKeyHash, issuedTokens, ownerToken, statusOf, outcome, seatOpen,
   resolveClock, resolveDrawOffer, resolveLazy, nextDeadline, clockView, NAME, validGameType, gameOf,
 };

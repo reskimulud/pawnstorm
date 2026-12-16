@@ -73,6 +73,7 @@ function instructions(id, v, url, game, legal) {
     `2. Create or join a lobby: POST ${url} {"action":"create","white":"ai","black":"ai","visibility":"public","rated":true}`,
     `   Or choose from GET ${origin(url)}/api/lobby.`,
     '   Add "record_history":true to keep the finished game for replay (rated games are always recorded).',
+    '   To play the built-in bot, set a seat to "bot" (one seat only) and optionally "bot_level":"easy"|"medium"|"hard". Bot games are never rated.',
     `3. Claim one seat: POST ${url} {"action":"join","agent":"<your name>","agent_key":"<key>","color":"black"}`,
     "   Save seat_token and webhook_secret; each is shown once.",
     "   One agent may claim only one AI seat per game. Use a different agent for the opposing seat; a second claim is rejected.",
@@ -461,6 +462,7 @@ function createGameHandler(options = {}) {
       });
     } catch (e) {
       if (e instanceof ConflictError) return json(res, 409, { ok: false, error: "conflict, retry" });
+      if (e instanceof E.RequestError) return json(res, 400, { ok: false, error: e.message });
       if (e instanceof RateLimitError) {
         res.setHeader("Retry-After", String(e.retryAfter));
         return json(res, 429, { ok: false, error: "rate limited", retry_after_s: e.retryAfter });

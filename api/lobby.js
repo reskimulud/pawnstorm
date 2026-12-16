@@ -2,6 +2,7 @@ const store = require("./_store");
 const { validGameId } = require("./_game_id");
 const { seatOpen, gameOf } = require("./_engine");
 const { gameIds, getGame } = require("./_games");
+const { getBot, LEVELS, DEFAULT_LEVEL } = require("./_bots");
 
 const LOBBY_MAX_AGE = 30 * 60 * 1000;
 const HISTORY_SHOWN = 10;
@@ -66,7 +67,7 @@ function createLobbyHandler(options = {}) {
       }
       const game_types = gameIds().map((id) => {
         const game = getGame(id);
-        return { id, name: game.name, seats: { ...game.seats }, rated: !!game.rated, icon: game.icon || null };
+        return { id, name: game.name, seats: { ...game.seats }, rated: !!game.rated, icon: game.icon || null, bot: getBot(id) ? { levels: LEVELS, default_level: DEFAULT_LEVEL } : null };
       });
       // Recorded games of public rooms, newest first. A private room keeps its record for its own link only.
       const history = (await storeImpl.replayList(40))

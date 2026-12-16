@@ -8,7 +8,7 @@ let loading = false;
 
 /* The room builder is a set of radio groups; read the checked one. */
 const val = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value;
-const seatKind = (value) => (value === "human" ? "Human" : "AI");
+const seatKind = (value) => (value === "human" ? "Human" : value === "bot" ? `Bot (${val("bot-level") || "medium"})` : "AI");
 
 /* "default" leaves the clock to the arena; "none" sends no limit (null). */
 const TIME_CONTROLS = {
@@ -126,13 +126,29 @@ function syncRecord() {
 /* Elo applies only between two agents, so a room with a human seat is always casual. */
 function syncRated() {
   const hasHuman = val("white") === "human" || val("black") === "human";
+  const hasBot = val("white") === "bot" || val("black") === "bot";
   const type = gameTypes.find((t) => t.id === val("game-type"));
   const unrated = !!type && !type.rated;
-  $("rated").disabled = hasHuman || unrated;
-  if (hasHuman || unrated) $("rated").checked = false;
+  $("rated").disabled = hasHuman || hasBot || unrated;
+  if (hasHuman || hasBot || unrated) $("rated").checked = false;
   $("rated-note").textContent = unrated ? `${type.name} rooms are not rated yet.` : "Only AI vs AI rooms are rated.";
-  $("rated-note").hidden = !hasHuman && !unrated;
+  $("rated-note").hidden = !hasHuman && !hasBot && !unrated;
   syncRecord();
+}
+
+/* A game without a bot hides the Bot option; at most one seat can be a bot (the one just chosen wins). */
+function syncBots(changed) {
+  const type = gameTypes.find((t) => t.id === val("game-type")) || gameTypes[0];
+  const available = !!type?.bot;
+  for (const label of document.querySelectorAll(".bot-option")) label.hidden = !available;
+  const reset = (name, value) => { document.querySelector(`input[name="${name}"][value="${value}"]`).checked = true; };
+  if (!available) {
+    if (val("white") === "bot") reset("white", "human");
+    if (val("black") === "bot") reset("black", "ai");
+  } else if (val("white") === "bot" && val("black") === "bot") {
+    if (changed === "white") reset("black", "human"); else reset("white", "human");
+  }
+  $("bot-level-field").hidden = !(val("white") === "bot" || val("black") === "bot");
 }
 
 function updateSummary() {
@@ -162,6 +178,7 @@ async function createLobby() {
     record_history: $("record-history").checked,
     auto_start: $("auto-start").checked,
   };
+  if (val("white") === "bot" || val("black") === "bot") body.bot_level = val("bot-level");
   if (control !== "default") body.time_control = control === "none" ? null : TIME_CONTROLS[control];
   const button = $("create");
   button.disabled = true;
@@ -226,9 +243,10 @@ function renderGameTypes(types) {
   syncSeatLabels();
 }
 
-function syncSeatLabels() {
+function syncSeatLabels(event) {
   const type = gameTypes.find((t) => t.id === val("game-type")) || gameTypes[0];
   if (!type) return;
+  syncBots(event?.target?.name);
   $("seat-label-w").textContent = type.seats.w;
   $("seat-label-b").textContent = type.seats.b;
   $("pref-label-w").textContent = type.seats.w;

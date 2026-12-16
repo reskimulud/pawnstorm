@@ -13,7 +13,7 @@ function describeSeat(seat, info) {
   const label = Arena.seatName(S, seat);
   if (!info) return { name: label, meta: "" };
   const who = info.agent || (info.type === "human" ? (info.open ? "Open seat" : "Human player") : "Open seat");
-  const bits = [label, info.agent ? "AI agent" : info.type === "human" ? (info.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
+  const bits = [label, info.type === "bot" ? "Built-in bot" : info.agent ? "AI agent" : info.type === "human" ? (info.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
   if (info.agent && ratings.has(info.agent)) bits.push(`${ratings.get(info.agent)} Elo`);
   return { name: who, meta: bits.join(" · ") };
 }

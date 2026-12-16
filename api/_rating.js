@@ -127,7 +127,7 @@ function historyEntries(id, state, now = Date.now()) {
         id,
         game_type: game.id,
         color,
-        opponent: opponent.type === "ai" ? opponent.agent || null : null,
+        opponent: opponent.type === "ai" || opponent.type === "bot" ? opponent.agent || null : null,
         opponent_type: opponent.type,
         result: RESULT[score],
         started_at: state.started_at || state.created_at || 0,
