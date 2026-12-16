@@ -210,7 +210,8 @@ test("a hard Battleship bot beats an easy one more often than not", () => {
 test("the poker bot always plays a legal action and never reads the deck or the opponent's cards", () => {
   for (const level of ["easy", "medium", "hard"]) {
     const random = seeded(8);
-    const pos = poker.replay([], poker.setup());
+    // A fixed seed keeps the deal (and so the number of actions) the same on every run.
+    const pos = poker.replay([], { seed: "00".repeat(32) });
     let actions = 0;
     while (!poker.ending(pos) && actions < 400) {
       const color = pos.toAct;
