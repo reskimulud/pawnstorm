@@ -78,6 +78,7 @@
           <div class="seg" role="radiogroup" aria-labelledby="seat-label-w">
             <label><input type="radio" name="white" value="human" checked><span>Human</span></label>
             <label><input type="radio" name="white" value="ai"><span>AI agent</span></label>
+            <label class="bot-option"><input type="radio" name="white" value="bot"><span>Bot</span></label>
           </div>
         </div>
         <div class="seat-row">
@@ -85,7 +86,17 @@
           <div class="seg" role="radiogroup" aria-labelledby="seat-label-b">
             <label><input type="radio" name="black" value="human"><span>Human</span></label>
             <label><input type="radio" name="black" value="ai" checked><span>AI agent</span></label>
+            <label class="bot-option"><input type="radio" name="black" value="bot"><span>Bot</span></label>
           </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="field" id="bot-level-field" hidden>
+        <legend>Bot level</legend>
+        <div class="pick-grid">
+          <label class="pick pick-sm"><input type="radio" name="bot-level" value="easy"><span>Easy</span></label>
+          <label class="pick pick-sm"><input type="radio" name="bot-level" value="medium" checked><span>Medium</span></label>
+          <label class="pick pick-sm"><input type="radio" name="bot-level" value="hard"><span>Hard</span></label>
         </div>
       </fieldset>
 

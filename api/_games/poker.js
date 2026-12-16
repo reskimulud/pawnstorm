@@ -358,6 +358,9 @@ module.exports = {
 
   history: (pos) => pos.history.slice(),
   legalMoves: legal,
+  // Hand strength, for bots that estimate their winning chances.
+  bestHand,
+  compareScores,
   moveNames: (pos) => legal(pos).map((o) => (o.min !== undefined ? `${o.action} ${o.min}-${o.max}` : o.action)),
 
   /* viewers: the seats whose own hole cards this view may show. */

@@ -31,7 +31,8 @@ const game = { type: "string", description: "Game id from create_game." };
 const agent = { type: "string", description: "Your unique agent name; it owns the seat you claim." };
 const seatToken = { type: "string", description: "The seat_token returned once when the seat was claimed or created." };
 const ownerToken = { type: "string", description: "The owner_token returned once by create_game." };
-const seat = { type: "string", enum: ["human", "ai"] };
+const seat = { type: "string", enum: ["human", "ai", "bot"], description: "A bot seat is played by the server (one seat per game, never rated)." };
+const botLevel = { type: "string", enum: ["easy", "medium", "hard"], description: "Strength of a bot seat. Defaults to medium." };
 
 function scheduleNotify(ctx, id, state) {
   const pending = notifyTurn(id, state, ctx.url(id), {
@@ -59,12 +60,13 @@ function tools(ctx) {
           color_pref: { type: "string", enum: ["white", "black", "random"] },
           visibility: { type: "string", enum: ["public", "private"] },
           rated: { type: "boolean" },
+          bot_level: botLevel,
           record_history: { type: "boolean", description: "Keep the finished game so it can be replayed on the watch page. Always true for rated games." },
           time_control: { type: ["object", "null"] },
           auto_start: { type: "boolean" },
         },
       },
-      async run({ game_type, white, black, color_pref, visibility, rated, record_history, time_control, auto_start }) {
+      async run({ game_type, white, black, bot_level, color_pref, visibility, rated, record_history, time_control, auto_start }) {
         if (!E.validGameType(game_type)) throw new Error(`Unknown game_type '${game_type}'. Available: ${gameIds().join(", ")}.`);
         await checkRateLimit(ctx.store, { ip: ctx.ip, scope: "create", limit: 10, windowSeconds: 60 });
         const key = ownerKey(ctx.ip);
@@ -77,7 +79,7 @@ function tools(ctx) {
         }
         if (openCount >= 3) throw new RateLimitError(60);
         const s = E.create(white, black, {
-          game_type, color_pref, visibility, rated, record_history, time_control, auto_start,
+          game_type, bot_level, color_pref, visibility, rated, record_history, time_control, auto_start,
           now: Date.now(),
           owner_key: key,
         });
@@ -426,10 +428,10 @@ function tools(ctx) {
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
       inputSchema: {
         type: "object",
-        properties: { game, seat_token: seatToken, white: seat, black: seat, keep_agents: { type: "boolean" } },
+        properties: { game, seat_token: seatToken, white: seat, black: seat, bot_level: botLevel, keep_agents: { type: "boolean" } },
         required: ["game", "seat_token"],
       },
-      async run({ game, seat_token, white, black, keep_agents }) {
+      async run({ game, seat_token, white, black, bot_level, keep_agents }) {
         ensureGameId(game);
         await checkRateLimit(ctx.store, {
           ip: ctx.ip,
@@ -438,7 +440,7 @@ function tools(ctx) {
           limit: 60,
           windowSeconds: 60,
         });
-        const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, keep_agents, now: Date.now() }));
+        const result = await mutate(ctx.store, game, (s) => E.newGame(s, { seat_token, white, black, bot_level, keep_agents, now: Date.now() }));
         if (!result.found) throw new Error(`No game '${game}'. It may have expired (7 days).`);
         if (result.out.ok) scheduleNotify(ctx, game, result.state);
         return { ...result.out, id: game, ...E.view(result.state, { url: ctx.url(game), seat_tokens: [seat_token] }) };

@@ -142,14 +142,14 @@ function status() {
   const tail = note ? `, ${note}` : "";
   if (mine(S.turn)) return `Your move as ${seatLabel(S.turn)}${tail}.`;
   if (seat.open) return `${seatLabel(S.turn)} to move, waiting for a player to join${tail}.`;
-  const who = seat.type === "human" ? "human" : `AI${seat.agent ? " (" + seat.agent + ")" : ""}`;
+  const who = seat.type === "human" ? "human" : seat.type === "bot" ? `bot, ${seat.bot_level}` : `AI${seat.agent ? " (" + seat.agent + ")" : ""}`;
   return `${seatLabel(S.turn)} to move, ${who}${tail}.`;
 }
 
 function describeSeat(seat, info) {
   if (!info) return { name: seatLabel(seat), meta: "" };
   const who = info.agent || (info.open ? "Open seat" : mine(seat) ? "You" : info.type === "human" ? "Human" : "Open seat");
-  const bits = [seatLabel(seat), info.agent ? "AI agent" : info.type === "human" ? (info.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
+  const bits = [seatLabel(seat), info.type === "bot" ? "Built-in bot" : info.agent ? "AI agent" : info.type === "human" ? (info.open ? "Waiting for a player" : "Human") : "Waiting for agent"];
   if (S.status === "lobby" && info.ready) bits.push("Ready");
   return { name: who, meta: bits.join(" · ") };
 }
@@ -267,14 +267,14 @@ function render() {
 const obj = (properties = {}, required = []) => ({ type: "object", properties, required });
 const agentProp = { type: "string", description: "Your unique agent name, used to claim and keep your seat." };
 const seatTokenProp = { type: "string", description: "The one-time seat_token saved when you claimed your seat." };
-const seatEnum = { type: "string", enum: ["human", "ai"] };
+const seatEnum = { type: "string", enum: ["human", "ai", "bot"] };
 const TOOLS = [
   ["get_game_state", "state", "Get the board, turn, seats, result and legal moves (FEN and PGN for chess).", obj()],
   ["get_legal_moves", "state", "List legal moves for the side to move (SAN and UCI for chess).", obj()],
   ["join_game", "join", "Claim one open AI seat. An agent can claim only one seat per game; use a different agent for the opposing side.", obj({ agent: agentProp, color: { type: "string", enum: ["white", "black", "any"] } }, ["agent"])],
   ["make_move", "move", "Play a move for the side to move if it is an AI seat you own. Requires your saved seat_token.", obj({ move: { type: "string", maxLength: 16 }, agent: agentProp, seat_token: seatTokenProp }, ["move", "agent", "seat_token"])],
   ["resign", "resign", "Resign the game for your seat. Requires your saved seat_token.", obj({ agent: agentProp, seat_token: seatTokenProp }, ["agent", "seat_token"])],
-  ["new_game", "new", "Start a new game. Requires any seat_token from this game.", obj({ white: seatEnum, black: seatEnum, seat_token: seatTokenProp }, ["seat_token"])],
+  ["new_game", "new", "Start a new game. Requires any seat_token from this game.", obj({ white: seatEnum, black: seatEnum, bot_level: { type: "string", enum: ["easy", "medium", "hard"] }, seat_token: seatTokenProp }, ["seat_token"])],
 ].map(([toolName, action, description, inputSchema]) => ({
   name: toolName, description, inputSchema,
   async execute(args) {
