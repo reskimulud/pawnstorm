@@ -54,7 +54,7 @@
 
       const pits = S ? S.pits : Array(PITS * 2).fill(null);
       const stores = S ? S.stores : { w: 0, b: 0 };
-      const legal = new Set((S ? S.legal_moves : []).map((m) => m.pit));
+      const legal = new Set((S?.legal_moves || []).map((m) => m.pit));
       const open = (seat, pit) => canMove && S.turn === seat && legal.has(pit);
 
       const top = el("div", "ck-row");
