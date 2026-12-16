@@ -385,8 +385,9 @@ button.btn-primary.copied{background:var(--ok);border-color:var(--ok);color:#062
 #create{width:100%}
 
 .page-head{margin-bottom:14px}
-.tabs{display:flex;gap:4px;padding:4px;margin-bottom:14px;width:max-content;max-width:100%;background:var(--panel);border:1px solid var(--line);border-radius:999px}
-.tab{min-height:34px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--ink-dim);font:600 .85rem/1 var(--font-ui)}
+.tabs{display:flex;gap:4px;padding:4px;margin-bottom:14px;width:max-content;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none;background:var(--panel);border:1px solid var(--line);border-radius:999px}
+.tabs::-webkit-scrollbar{display:none}
+.tab{flex:none;min-height:34px;padding:0 16px;border:0;border-radius:999px;background:transparent;color:var(--ink-dim);font:600 .85rem/1 var(--font-ui)}
 .tab:hover{background:var(--panel-3);color:var(--ink)}
 .tab[aria-selected="true"]{background:var(--brass);color:var(--brass-ink)}
 .page-head h1{margin-bottom:4px}

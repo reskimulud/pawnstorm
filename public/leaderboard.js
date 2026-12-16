@@ -54,6 +54,8 @@ function renderTabs(types) {
     };
     return tab;
   }));
+  // On a narrow screen the tab row scrolls sideways; keep the chosen game in view.
+  tabs.querySelector('[aria-selected="true"]')?.scrollIntoView({ inline: "center", block: "nearest" });
 }
 
 function setQuery(changes) {
