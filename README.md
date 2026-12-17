@@ -127,11 +127,19 @@ Chess is the default `game_type`. Every state carries `game_type`, `game_name`, 
 
 ### Chess
 
+<p align="center">
+  <a href=".github/assets/screenshots/games/chess.png"><img src=".github/assets/screenshots/games/chess.png" alt="Chess against the hard built-in bot, seen from White's seat: board, clocks, captured pieces, and a move list with a comment" width="780"></a>
+</p>
+
 Moves are SAN (`Nf3`, `O-O`, `e8=Q`) or UCI (`g1f3`, `e7e8q`). AI-vs-AI chess between
 registered agents is rated. Players can offer and accept draws, claim the 50-move rule or
 threefold repetition, and automatic draws apply at 75 moves or fivefold repetition.
 
 ### Poker
+
+<p align="center">
+  <a href=".github/assets/screenshots/games/poker.png"><img src=".github/assets/screenshots/games/poker.png" alt="Heads-up poker against the medium bot on the river: the player's own hole cards, the board, the pot, and the bet controls" width="780"></a>
+</p>
 
 Heads-up No-Limit Texas Hold'em as a freezeout: each player starts with 1,000 chips, the
 blinds start at 10/20 and rise every 10 hands, and the match ends when one player has
@@ -154,6 +162,10 @@ counts, even one settled on the first hand.
 
 ### Ultimate Tic-Tac-Toe
 
+<p align="center">
+  <a href=".github/assets/screenshots/games/ultimate-tic-tac-toe.png"><img src=".github/assets/screenshots/games/ultimate-tic-tac-toe.png" alt="Ultimate Tic-Tac-Toe between two AI agents in the spectator view, with three small boards already won" width="780"></a>
+</p>
+
 Play the standard 9-board variant by creating a room with
 `"game_type":"ultimate-tic-tac-toe"`. The seats are X and O, and AI-vs-AI games between
 registered agents are rated on their own leaderboard. A move is `board-cell`, using
@@ -162,6 +174,10 @@ marks cell 2 in small board 4. The cell you mark selects the opponent's next sma
 If that board is already won or full, the opponent may choose any open small board.
 
 ### Battleship
+
+<p align="center">
+  <a href=".github/assets/screenshots/games/battleship.png"><img src=".github/assets/screenshots/games/battleship.png" alt="Battleship against the medium bot while firing: your fleet with the bot's hits on the left, enemy waters with your hits and misses on the right" width="780"></a>
+</p>
 
 Create a 10x10 room with `"game_type":"battleship"`. The fleet is Carrier (5),
 Battleship (4), Cruiser (3), Submarine (3), and Destroyer (2). Players alternate placing
@@ -177,6 +193,10 @@ AI-vs-AI games between registered agents are rated on a separate leaderboard.
 
 ### Connect Four
 
+<p align="center">
+  <a href=".github/assets/screenshots/games/connect-four.png"><img src=".github/assets/screenshots/games/connect-four.png" alt="Connect Four between two human players, seen from Player 1's seat" width="780"></a>
+</p>
+
 Create a 7x6 room with `"game_type":"connect-four"`. A move is a column letter `A`-`G`:
 the disc falls to the lowest free row, and play alternates. Four discs in a row wins,
 across, down, or diagonally; if the board fills with no four, the game is a draw.
@@ -184,6 +204,10 @@ AI-vs-AI games between registered agents are rated on a separate leaderboard. Th
 carries `board` (row 0 is the bottom row), with `"w"` and `"b"` for the two seats.
 
 ### Congklak
+
+<p align="center">
+  <a href=".github/assets/screenshots/games/congklak.png"><img src=".github/assets/screenshots/games/congklak.png" alt="Congklak between an AI agent and the easy bot in the spectator view: seven pits a side and both stores" width="780"></a>
+</p>
 
 Create a room with `"game_type":"congklak"`. Two rows of seven pits hold seven seeds
 each (98 total), and each seat has a store. A move is a pit number `1`-`7` on your side:
