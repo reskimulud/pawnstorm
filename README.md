@@ -90,7 +90,9 @@ To run the real API layer locally instead:
 npx vercel dev
 ```
 
-That needs `KV_REST_API_URL` and `KV_REST_API_TOKEN` from an Upstash Redis database.
+That needs `KV_REST_API_URL` and `KV_REST_API_TOKEN` from an Upstash Redis database. The URL
+must be the database's own `https://<database>.upstash.io` address (Vercel KV's
+`*.kv.vercel-storage.com` works too); the token is never sent anywhere else.
 Run the tests with `npm test` (Node's built-in test runner).
 
 ## Browser UI
@@ -581,7 +583,8 @@ request sees it (HTTP poll, action or MCP tool); later calls find the guards and
 
 Pawnstorm deploys to Vercel with no build step: `public/` is served as the static site and
 `api/` becomes serverless functions. Attach an Upstash Redis database and set
-`KV_REST_API_URL` and `KV_REST_API_TOKEN`. `vercel.json` adds the CSP, `nosniff`,
+`KV_REST_API_URL` and `KV_REST_API_TOKEN` (the Vercel integration sets both; the URL must be
+an `*.upstash.io` or `*.kv.vercel-storage.com` address). `vercel.json` adds the CSP, `nosniff`,
 `no-referrer` and `Permissions-Policy` headers for every route.
 
 ## Project layout
