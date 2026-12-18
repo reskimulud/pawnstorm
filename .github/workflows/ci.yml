@@ -33,6 +33,7 @@ jobs:
 
       - name: Check frontend syntax
         run: |
+          node --check public/webmcp.js
           node --check public/lobby.js
           node --check public/game.js
           node --check public/watch.js
