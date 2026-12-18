@@ -73,9 +73,16 @@ test("webmcp tools are well formed, and play pages add the seat tools", () => {
     assert.equal(tool.inputSchema.type, "object");
     for (const key of tool.inputSchema.required || []) assert.ok(tool.inputSchema.properties[key], `${tool.name}.${key} is described`);
   }
+  // Every tool states all four MCP hints as booleans: hosts and directories reject a missing one.
+  for (const tool of play.registered) {
+    for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {
+      assert.equal(typeof tool.annotations?.[hint], "boolean", `${tool.name}.${hint}`);
+    }
+    assert.equal(tool.annotations.destructiveHint, false, `${tool.name} deletes nothing`);
+  }
   // Reads say so; tools that act for the person do not claim to be read-only.
   for (const name of ["list_games", "list_rooms", "get_leaderboard", "get_game_state"]) assert.equal(play.tool(name).annotations.readOnlyHint, true);
-  for (const name of ["create_room", "join_room", "ready_seat", "play_move"]) assert.notEqual(play.tool(name).annotations?.readOnlyHint, true);
+  for (const name of ["create_room", "join_room", "ready_seat", "play_move"]) assert.equal(play.tool(name).annotations.readOnlyHint, false);
 });
 
 test("webmcp list tools read the lobby and link each room's page", async () => {
