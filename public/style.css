@@ -72,6 +72,7 @@ a{color:var(--brass-strong)}
 .game-chip svg{width:17px;height:17px;flex:none;color:var(--brass);fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .game-chip:hover{color:var(--ink)}
 .game-chip[aria-pressed="true"]{border-color:var(--brass);background:rgba(227,182,79,.16);color:var(--ink)}
+.game-chip[aria-pressed="true"]::after{content:"";width:4px;height:8px;margin:0 1px 3px 1px;border:solid var(--brass);border-width:0 2px 2px 0;transform:rotate(45deg)}
 .game-chip.skeleton{display:inline-block;width:104px;height:36px;border:1px solid var(--line)}
 
 /* Placeholders that hold a block's size until the lobby data arrives. */
