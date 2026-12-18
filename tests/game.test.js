@@ -2232,3 +2232,52 @@ test("the replay index keeps only the newest recordings", async () => {
   assert.equal(await store.getReplay("g0:1"), null, "a trimmed entry takes its record with it");
   assert.equal(await store.saveReplay("g204:1", { n: 0 }, { instance: "g204:1", finished_at: 9 }), 0, "saving twice is a no-op");
 });
+
+test("repo endpoint serves the GitHub star count and memoizes it", async () => {
+  const { createRepoHandler } = require("../api/repo");
+  let calls = 0;
+  let clock = 1_000_000;
+  let reply = { ok: true, json: async () => ({ stargazers_count: 42 }) };
+  const handler = createRepoHandler({
+    now: () => clock,
+    fetch: async (url, init) => {
+      calls++;
+      assert.equal(url, "https://api.github.com/repos/reskimulud/pawnstorm");
+      assert.equal(init.headers["User-Agent"], "pawnstorm");
+      return reply;
+    },
+  });
+
+  const first = await call(handler, { method: "GET" });
+  assert.equal(first.statusCode, 200);
+  assert.deepEqual(first.json, { ok: true, url: "https://github.com/reskimulud/pawnstorm", stars: 42 });
+  assert.match(first.headers["cache-control"], /s-maxage=3600/);
+  await call(handler, { method: "GET" });
+  assert.equal(calls, 1, "a second request within ten minutes reuses the count");
+
+  // Once the memo is old and GitHub fails, the last count is served, marked stale and uncached.
+  clock += 11 * 60 * 1000;
+  reply = { ok: false, status: 403, json: async () => ({}) };
+  const stale = await call(handler, { method: "GET" });
+  assert.equal(stale.statusCode, 200);
+  assert.equal(stale.json.stars, 42);
+  assert.equal(stale.json.stale, true);
+  assert.equal(stale.headers["cache-control"], "no-store");
+
+  assert.equal((await call(handler, { method: "POST" })).statusCode, 405);
+});
+
+test("repo endpoint answers 502 when GitHub has never answered", async () => {
+  const { createRepoHandler } = require("../api/repo");
+  const handler = createRepoHandler({ fetch: async () => { throw new Error("offline"); } });
+  const original = console.error;
+  console.error = () => {};
+  try {
+    const out = await call(handler, { method: "GET" });
+    assert.equal(out.statusCode, 502);
+    assert.equal(out.json.ok, false);
+    assert.equal(out.json.url, "https://github.com/reskimulud/pawnstorm");
+  } finally {
+    console.error = original;
+  }
+});
