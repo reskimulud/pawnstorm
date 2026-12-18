@@ -227,17 +227,17 @@ async function join(id, button) {
   }
 }
 
-/* The Game picker lists what the server hosts; the seat labels follow the chosen game. */
+/* The game bar lists what the server hosts; the builder's title and seat labels follow the choice. */
 let gameTypes = [];
 function renderGameTypes(types) {
   if (!types.length || JSON.stringify(types) === JSON.stringify(gameTypes)) return;
   const current = val("game-type");
   const keep = types.some((t) => t.id === current) ? current : types[0].id;
   gameTypes = types;
-  $("game-types").replaceChildren(...types.map((type) => {
-    const card = document.createElement("label");
-    card.className = "pick";
-    card.title = `${type.name}: ${type.seats.w} vs ${type.seats.b}`;
+  $("game-list").replaceChildren(...types.map((type) => {
+    const chip = document.createElement("label");
+    chip.className = "game-chip";
+    chip.title = `${type.name}: ${type.seats.w} vs ${type.seats.b}`;
     const input = document.createElement("input");
     input.type = "radio";
     input.name = "game-type";
@@ -245,40 +245,17 @@ function renderGameTypes(types) {
     input.checked = type.id === keep;
     const name = document.createElement("span");
     name.textContent = type.name;
-    const seats = document.createElement("small");
-    seats.textContent = `${type.seats.w} · ${type.seats.b}`;
-    card.append(input, gameIcon(type.icon), name, seats);
-    return card;
+    chip.append(input, gameIcon(type.icon), name);
+    return chip;
   }));
-  $("game-field").hidden = types.length < 2;
-  $("hero-games").replaceChildren(...types.map((type) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "game-chip";
-    button.dataset.game = type.id;
-    button.title = `${type.name}: ${type.seats.w} vs ${type.seats.b}`;
-    const name = document.createElement("span");
-    name.textContent = type.name;
-    button.append(gameIcon(type.icon), name);
-    button.onclick = () => pickGame(type.id);
-    return button;
-  }));
+  $("game-bar").hidden = types.length < 2;
   syncSeatLabels();
 }
 
-/* The hero strip and the room builder share one choice of game. */
-function pickGame(id) {
-  const input = document.querySelector(`input[name="game-type"][value="${CSS.escape(id)}"]`);
-  if (!input || input.checked) return;
-  input.checked = true;
-  input.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
-function syncHeroGames() {
-  const current = val("game-type");
-  for (const button of $("hero-games").querySelectorAll(".game-chip[data-game]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.game === current));
-  }
+/* The builder's title follows the game chosen in the bar. */
+function syncCreateTitle(type) {
+  $("create-icon").replaceChildren(gameIcon(type.icon));
+  $("create-title").textContent = `Create ${type.name} Room`;
 }
 
 function syncSeatLabels(event) {
@@ -290,7 +267,7 @@ function syncSeatLabels(event) {
   $("pref-label-w").textContent = type.seats.w;
   $("pref-label-b").textContent = type.seats.b;
   $("seat-pref-field").hidden = val("white") !== "human" && val("black") !== "human";
-  syncHeroGames();
+  syncCreateTitle(type);
   syncRated();
   updateSummary();
 }
@@ -459,6 +436,7 @@ $("create").onclick = createLobby;
 $("quick-play").onclick = quickMatch;
 $("friend-play").onclick = friendMatch;
 $("create-room").addEventListener("change", syncSeatLabels);
+$("game-bar").addEventListener("change", syncSeatLabels);
 for (const row of document.querySelectorAll(".endpoint")) {
   const code = row.querySelector("[data-endpoint]");
   const button = row.querySelector(".copy-endpoint");
