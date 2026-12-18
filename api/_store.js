@@ -2,22 +2,18 @@
 const { eloKey, statsKey } = require("./_rating_keys");
 
 /* The token may only reach its own provider. The configured URL is used for nothing but the
-   database's name; the request URL is rebuilt on the provider's domain, so a mistyped or hostile
-   KV_REST_API_URL cannot receive KV_REST_API_TOKEN, and redirects are refused. */
+   database's name; each request URL is written out on the provider's domain in cmd(), so a mistyped
+   or hostile KV_REST_API_URL cannot receive KV_REST_API_TOKEN, and redirects are refused. */
 const KV_URL = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(upstash\.io|kv\.vercel-storage\.com)\/?$/i;
-function kvEndpoint(raw) {
+function kvDatabase(raw) {
   const match = KV_URL.exec(String(raw || "").trim());
-  if (!match) return null;
-  const database = match[1].toLowerCase();
-  return match[2].toLowerCase() === "upstash.io"
-    ? `https://${database}.upstash.io/`
-    : `https://${database}.kv.vercel-storage.com/`;
+  return match ? { name: match[1].toLowerCase(), vercel: match[2].toLowerCase() !== "upstash.io" } : null;
 }
 
 const configuredUrl = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-const endpoint = kvEndpoint(configuredUrl);
+const database = kvDatabase(configuredUrl);
 const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-if (configuredUrl && !endpoint) {
+if (configuredUrl && !database) {
   console.error("Storage is off: KV_REST_API_URL must be https://<database>.upstash.io (or a Vercel KV *.kv.vercel-storage.com URL).");
 }
 const TTL = 604800; // 7 days
@@ -33,14 +29,14 @@ class StorageError extends Error {
 }
 
 async function cmd(...args) {
-  if (!endpoint || !token) throw new StorageError("storage is not configured");
+  if (!database || !token) throw new StorageError("storage is not configured");
+  const headers = { Authorization: `Bearer ${token}` };
+  const body = JSON.stringify(args);
   try {
-    const r = await fetch(endpoint, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-      body: JSON.stringify(args),
-      redirect: "error",
-    });
+    // The provider's domain is part of each call, so where the token goes can be read from the code.
+    const r = database.vercel
+      ? await fetch(`https://${database.name}.kv.vercel-storage.com/`, { method: "POST", headers, body, redirect: "error" })
+      : await fetch(`https://${database.name}.upstash.io/`, { method: "POST", headers, body, redirect: "error" });
     if (!r.ok) throw new Error(`KV ${r.status}: ${await r.text()}`);
     return (await r.json()).result;
   } catch (e) {
@@ -49,7 +45,7 @@ async function cmd(...args) {
   }
 }
 
-const ready = () => !!endpoint && !!token;
+const ready = () => !!database && !!token;
 const get = async (id) => JSON.parse((await cmd("GET", `pawnstorm:${id}`)) || "null");
 const getRev = async (id) => {
   const rev = await cmd("GET", `pawnstorm:${id}:rev`);
@@ -358,5 +354,5 @@ module.exports = {
   registerAgent, agentKeyHash, agentProfile, setAgentProfile, claimDisplayName, releaseDisplayName,
   displayNames, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
   recordGame, agentGames, eloSeries, saveReplay, getReplay, replayList,
-  ready, StorageError, kvEndpoint,
+  ready, StorageError, kvDatabase,
 };

@@ -34,15 +34,15 @@ async function withFetch(stub, fn) {
   }
 }
 
-test("kvEndpoint rebuilds the URL on the provider's own domain", () => {
-  const { kvEndpoint } = loadStore({});
-  assert.equal(kvEndpoint("https://eu1-brave-owl-12345.upstash.io"), "https://eu1-brave-owl-12345.upstash.io/");
-  assert.equal(kvEndpoint(" https://Brave-Owl-12345.UPSTASH.io/ "), "https://brave-owl-12345.upstash.io/");
-  assert.equal(kvEndpoint("https://brave-owl-12345.kv.vercel-storage.com"), "https://brave-owl-12345.kv.vercel-storage.com/");
+test("kvDatabase keeps only the database name and its provider", () => {
+  const { kvDatabase } = loadStore({});
+  assert.deepEqual({ ...kvDatabase("https://eu1-brave-owl-12345.upstash.io") }, { name: "eu1-brave-owl-12345", vercel: false });
+  assert.deepEqual({ ...kvDatabase(" https://Brave-Owl-12345.UPSTASH.io/ ") }, { name: "brave-owl-12345", vercel: false });
+  assert.deepEqual({ ...kvDatabase("https://brave-owl-12345.kv.vercel-storage.com") }, { name: "brave-owl-12345", vercel: true });
 });
 
-test("kvEndpoint refuses anything that is not a provider database URL", () => {
-  const { kvEndpoint } = loadStore({});
+test("kvDatabase refuses anything that is not a provider database URL", () => {
+  const { kvDatabase } = loadStore({});
   for (const raw of [
     undefined,
     "",
@@ -58,7 +58,7 @@ test("kvEndpoint refuses anything that is not a provider database URL", () => {
     "https://a.b.upstash.io",
     "https://-brave.upstash.io",
   ]) {
-    assert.equal(kvEndpoint(raw), null, String(raw));
+    assert.equal(kvDatabase(raw), null, String(raw));
   }
 });
 
@@ -89,6 +89,16 @@ test("with a foreign KV URL the store is off and never sends the token", async (
     await assert.rejects(store.get("abc"), store.StorageError);
   });
   assert.equal(called, false);
+});
+
+test("a Vercel KV database is called on its own kv.vercel-storage.com host", async () => {
+  const store = loadStore({ KV_REST_API_URL: "https://brave-owl-12345.kv.vercel-storage.com", KV_REST_API_TOKEN: "secret-token" });
+  const urls = [];
+  await withFetch(async (url) => {
+    urls.push(url);
+    return { ok: true, json: async () => ({ result: null }) };
+  }, () => store.get("abc"));
+  assert.deepEqual(urls, ["https://brave-owl-12345.kv.vercel-storage.com/"]);
 });
 
 test("UPSTASH_REDIS_REST_* names work as before", () => {
