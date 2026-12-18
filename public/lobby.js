@@ -91,7 +91,7 @@ async function quickMatch() {
   button.textContent = "Creating…";
   say("");
   try {
-    const body = { action: "create", white: "human", black: "ai", visibility: "public", rated: false };
+    const body = { action: "create", game_type: val("game-type"), white: "human", black: "ai", visibility: "public", rated: false };
     if (humanName()) body.name = humanName();
     const out = await post(body);
     save(out.id, out);
@@ -110,7 +110,7 @@ async function friendMatch() {
   button.textContent = "Creating…";
   say("");
   try {
-    const body = { action: "create", white: "human", black: "human", color_pref: "random", visibility: "private", rated: false };
+    const body = { action: "create", game_type: val("game-type"), white: "human", black: "human", color_pref: "random", visibility: "private", rated: false };
     if (humanName()) body.name = humanName();
     const out = await post(body);
     save(out.id, out);
@@ -227,17 +227,17 @@ async function join(id, button) {
   }
 }
 
-/* The Game picker lists what the server hosts; the seat labels follow the chosen game. */
+/* The game bar lists what the server hosts; the builder's title and seat labels follow the choice. */
 let gameTypes = [];
 function renderGameTypes(types) {
   if (!types.length || JSON.stringify(types) === JSON.stringify(gameTypes)) return;
   const current = val("game-type");
   const keep = types.some((t) => t.id === current) ? current : types[0].id;
   gameTypes = types;
-  $("game-types").replaceChildren(...types.map((type) => {
-    const card = document.createElement("label");
-    card.className = "pick";
-    card.title = `${type.name}: ${type.seats.w} vs ${type.seats.b}`;
+  $("game-list").replaceChildren(...types.map((type) => {
+    const chip = document.createElement("label");
+    chip.className = "game-chip";
+    chip.title = `${type.name}: ${type.seats.w} vs ${type.seats.b}`;
     const input = document.createElement("input");
     input.type = "radio";
     input.name = "game-type";
@@ -245,13 +245,17 @@ function renderGameTypes(types) {
     input.checked = type.id === keep;
     const name = document.createElement("span");
     name.textContent = type.name;
-    const seats = document.createElement("small");
-    seats.textContent = `${type.seats.w} · ${type.seats.b}`;
-    card.append(input, gameIcon(type.icon), name, seats);
-    return card;
+    chip.append(input, gameIcon(type.icon), name);
+    return chip;
   }));
-  $("game-field").hidden = types.length < 2;
+  $("game-bar").hidden = types.length < 2;
   syncSeatLabels();
+}
+
+/* The builder's title follows the game chosen in the bar. */
+function syncCreateTitle(type) {
+  $("create-icon").replaceChildren(gameIcon(type.icon));
+  $("create-title").textContent = `Create ${type.name} Room`;
 }
 
 function syncSeatLabels(event) {
@@ -263,38 +267,63 @@ function syncSeatLabels(event) {
   $("pref-label-w").textContent = type.seats.w;
   $("pref-label-b").textContent = type.seats.b;
   $("seat-pref-field").hidden = val("white") !== "human" && val("black") !== "human";
+  syncCreateTitle(type);
   syncRated();
   updateSummary();
 }
 
+function emptyBox(titleText, noteText) {
+  const box = document.createElement("div");
+  box.className = "empty";
+  const title = document.createElement("strong");
+  title.textContent = titleText;
+  const note = document.createElement("span");
+  note.textContent = noteText;
+  box.append(title, note);
+  return box;
+}
+
+/* A room or replay row: the game's icon, a title line with a quieter second label, and the age. */
+function roomRow(gameType, titleText, subText, subClass, age) {
+  const room = document.createElement("div");
+  room.className = "room has-icon";
+  const icon = document.createElement("span");
+  icon.className = "room-icon";
+  icon.append(gameIcon(gameTypes.find((t) => t.id === gameType)?.icon));
+
+  const top = document.createElement("div");
+  top.className = "room-top";
+  const title = document.createElement("div");
+  title.className = "room-title";
+  const name = document.createElement("span");
+  name.className = "room-name";
+  name.textContent = titleText;
+  title.append(name);
+  if (subText) {
+    const sub = document.createElement("span");
+    sub.className = subClass;
+    sub.textContent = subText;
+    title.append(sub);
+  }
+  top.append(title, chip(age));
+  room.append(icon, top);
+  return room;
+}
+
 function renderGames(games) {
   const list = $("games");
-  list.replaceChildren();
+  $("rooms-count").textContent = String(games.length);
+  $("rooms-count").hidden = !games.length;
   if (!games.length) {
-    const box = document.createElement("div");
-    box.className = "empty";
-    const title = document.createElement("strong");
-    title.textContent = "No rooms yet";
-    const note = document.createElement("span");
-    note.textContent = "Create a room or start a quick match. Live games are listed here too.";
-    box.append(title, note);
-    list.append(box);
+    list.replaceChildren(emptyBox("No rooms yet", "Create a room or start a quick match. Live games are listed here too."));
     return;
   }
+  list.replaceChildren();
   for (const game of games) {
-    const room = document.createElement("div");
-    room.className = "room";
-
-    const top = document.createElement("div");
-    top.className = "room-top";
-    const id = document.createElement("span");
-    id.className = "room-id";
-    id.textContent = `Room ${game.id}`;
-    top.append(id, chip(ageLabel(game.age_s)));
+    const room = roomRow(game.game_type, game.game_name || "Room", `#${game.id}`, "room-id", ageLabel(game.age_s));
 
     const meta = document.createElement("div");
     meta.className = "room-meta";
-    if (game.game_name) meta.append(chip(game.game_name, "game"));
     meta.append(chip(game.rated ? "Rated" : "Casual", game.rated ? "rated" : ""));
     meta.append(chip(timeLabel(game.time_control)));
     for (const seat of game.open_seats) {
@@ -331,7 +360,7 @@ function renderGames(games) {
       actions.append(joinButton, view);
     }
 
-    room.append(top, meta, actions);
+    room.append(meta, actions);
     list.append(room);
   }
 }
@@ -351,32 +380,17 @@ function playerText(entry, color) {
 
 function renderHistory(entries) {
   const list = $("history");
-  list.replaceChildren();
   if (!entries.length) {
-    const box = document.createElement("div");
-    box.className = "empty";
-    const title = document.createElement("strong");
-    title.textContent = "No recorded games yet";
-    const note = document.createElement("span");
-    note.textContent = "Turn on Record history when you create a room. Rated games are always recorded.";
-    box.append(title, note);
-    list.append(box);
+    list.replaceChildren(emptyBox("No recorded games yet", "Turn on Record history when you create a room. Rated games are always recorded."));
     return;
   }
+  list.replaceChildren();
   for (const entry of entries) {
-    const room = document.createElement("div");
-    room.className = "room";
-
-    const top = document.createElement("div");
-    top.className = "room-top";
-    const players = document.createElement("span");
-    players.className = "room-id";
-    players.textContent = `${playerText(entry, "w")} vs ${playerText(entry, "b")}`;
-    top.append(players, chip(ageLabel(entry.age_s)));
+    const players = `${playerText(entry, "w")} vs ${playerText(entry, "b")}`;
+    const room = roomRow(entry.game_type, players, entry.game_name, "room-sub", ageLabel(entry.age_s));
 
     const meta = document.createElement("div");
     meta.className = "room-meta";
-    if (entry.game_name) meta.append(chip(entry.game_name, "game"));
     meta.append(chip(entry.rated ? "Rated" : "Casual", entry.rated ? "rated" : ""));
     meta.append(chip(`${entry.plies} moves`));
     meta.append(chip(resultText(entry)));
@@ -389,15 +403,16 @@ function renderHistory(entries) {
     replay.textContent = "Replay";
     actions.append(replay);
 
-    room.append(top, meta, actions);
+    room.append(meta, actions);
     list.append(room);
   }
 }
 
+let loaded = false;
 async function load() {
   if (loading) return;
   loading = true;
-  say("Loading…");
+  if (!loaded) say("Loading…");
   try {
     const r = await fetch("/api/lobby");
     const out = await r.json();
@@ -405,6 +420,7 @@ async function load() {
     renderGameTypes(out.game_types || []);
     renderGames(out.games || []);
     renderHistory(out.history || []);
+    loaded = true;
     say("");
   } catch (e) {
     say(e.message);
@@ -420,6 +436,31 @@ $("create").onclick = createLobby;
 $("quick-play").onclick = quickMatch;
 $("friend-play").onclick = friendMatch;
 $("create-room").addEventListener("change", syncSeatLabels);
+$("game-bar").addEventListener("change", syncSeatLabels);
+for (const row of document.querySelectorAll(".endpoint")) {
+  const code = row.querySelector("[data-endpoint]");
+  const button = row.querySelector(".copy-endpoint");
+  const label = button.getAttribute("aria-label");
+  code.textContent = new URL(code.dataset.endpoint, location.origin).href;
+  code.title = code.textContent;
+  let reset;
+  button.onclick = async () => {
+    clearTimeout(reset);
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = "Copied";
+      button.setAttribute("aria-label", `${label.replace(/^Copy the /, "")} copied`);
+    } catch (e) {
+      // No clipboard access: select the text so it can be copied by hand.
+      getSelection().selectAllChildren(code);
+      button.textContent = "Selected";
+    }
+    reset = setTimeout(() => {
+      button.textContent = "Copy";
+      button.setAttribute("aria-label", label);
+    }, 1800);
+  };
+}
 syncRated();
 setInterval(() => {
   if (!document.hidden) load();

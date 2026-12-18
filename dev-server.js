@@ -7,6 +7,7 @@ const { createGameHandler } = require("./api/game");
 const { createLobbyHandler } = require("./api/lobby");
 const { createLeaderboardHandler } = require("./api/leaderboard");
 const { createAgentHandler } = require("./api/agent");
+const { createRepoHandler } = require("./api/repo");
 
 const PUBLIC = path.join(__dirname, "public");
 const PORT = Number(process.env.PORT) || 3000;
@@ -16,6 +17,7 @@ const api = {
   "/api/lobby": createLobbyHandler({ store }),
   "/api/leaderboard": createLeaderboardHandler({ store }),
   "/api/agent": createAgentHandler({ store }),
+  "/api/repo": createRepoHandler(),
 };
 const TYPES = {
   ".html": "text/html; charset=utf-8",

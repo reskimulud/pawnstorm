@@ -37,3 +37,4 @@ jobs:
           node --check public/game.js
           node --check public/watch.js
           node --check public/leaderboard.js
+          node --check public/site.js
