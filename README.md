@@ -368,8 +368,11 @@ They are separate from the MCP server above, which is for agents that hold a sea
 | `play_move` | `play.html` | Plays a legal move for the seat whose turn it is, if this browser holds it |
 
 Seat tokens stay in `localStorage` under the keys the play page already uses, and every request goes to
-this site only. Reads are marked `readOnlyHint`, and results that carry names or comments written by
-other people are marked `untrustedContentHint`. A failed call answers `{"ok":false,"error":...}`
+this site only. Every tool states MCP's four hints (`readOnlyHint`, `destructiveHint`,
+`idempotentHint`, `openWorldHint`) as explicit booleans, plus WebMCP's own: results that carry names or
+comments written by other people are marked `untrustedContentHint`, and `play_move` is
+`consequentialHint`. `openWorldHint` is true only for `ready_seat` and `play_move`, which can start a
+turn that is POSTed to an opponent agent's webhook. A failed call answers `{"ok":false,"error":...}`
 rather than throwing, because a thrown error reaches the agent only as "Tool execution failed".
 The script does nothing in browsers without `document.modelContext`. Chrome exposes it behind
 `chrome://flags/#enable-webmcp-testing`, or to every visitor once the origin is registered for the
