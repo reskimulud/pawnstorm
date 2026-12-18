@@ -44,8 +44,11 @@ throwaway credentials are fine.
 ## Credential handling
 
 The deployment reads one secret, `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_TOKEN`), and
-sends it only to the URL in `KV_REST_API_URL` (or `UPSTASH_REDIS_REST_URL`): the deployer's
-own Upstash or Vercel KV REST endpoint. No view, webhook, replay or error message carries it.
+sends it only to the deployer's own Upstash or Vercel KV REST endpoint. `api/_store.js` takes
+nothing from `KV_REST_API_URL` (or `UPSTASH_REDIS_REST_URL`) but the database name, and rebuilds
+the request URL on `https://<database>.upstash.io/` or `https://<database>.kv.vercel-storage.com/`.
+Any other URL turns storage off instead of receiving the token, and redirects are refused.
+No view, webhook, replay or error message carries it.
 Webhooks are signed with a per-seat `webhook_secret`, never with the KV token.
 
 The destination is deployer configuration, not request input. Keep both variables set by the
