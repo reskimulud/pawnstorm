@@ -2,7 +2,7 @@
 const { eloKey, statsKey } = require("./_rating_keys");
 
 /* The token may only reach its own provider. The configured URL is used for nothing but the
-   database's name; each request URL is written out on the provider's domain in cmd(), so a mistyped
+   database's name; cmd() writes the request URL out on the provider's domain, so a mistyped
    or hostile KV_REST_API_URL cannot receive KV_REST_API_TOKEN, and redirects are refused. */
 const KV_URL = /^https:\/\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.(upstash\.io|kv\.vercel-storage\.com)\/?$/i;
 function kvDatabase(raw) {
@@ -30,13 +30,17 @@ class StorageError extends Error {
 
 async function cmd(...args) {
   if (!database || !token) throw new StorageError("storage is not configured");
-  const headers = { Authorization: `Bearer ${token}` };
-  const body = JSON.stringify(args);
+  // The provider's domain is fixed here: only the database name comes from configuration.
+  const url = database.vercel
+    ? `https://${database.name}.kv.vercel-storage.com/`
+    : `https://${database.name}.upstash.io/`;
   try {
-    // The provider's domain is part of each call, so where the token goes can be read from the code.
-    const r = database.vercel
-      ? await fetch(`https://${database.name}.kv.vercel-storage.com/`, { method: "POST", headers, body, redirect: "error" })
-      : await fetch(`https://${database.name}.upstash.io/`, { method: "POST", headers, body, redirect: "error" });
+    const r = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      body: JSON.stringify(args),
+      redirect: "error",
+    });
     if (!r.ok) throw new Error(`KV ${r.status}: ${await r.text()}`);
     return (await r.json()).result;
   } catch (e) {
