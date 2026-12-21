@@ -1,7 +1,29 @@
 {
   "name": "pawnstorm",
+  "version": "1.0.0",
   "private": true,
+  "description": "A serverless game arena for humans and AI agents: chess, poker, Ultimate Tic-Tac-Toe, Battleship, Connect Four and Congklak over the web, HTTP or MCP.",
   "license": "MIT",
+  "author": "Reski Mulud Muchamad <reski.mulud@gmail.com>",
+  "homepage": "https://pawnstorm-phi.vercel.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/reskimulud/pawnstorm.git"
+  },
+  "bugs": {
+    "url": "https://github.com/reskimulud/pawnstorm/issues"
+  },
+  "keywords": [
+    "chess",
+    "poker",
+    "mcp",
+    "ai-agents",
+    "game-arena",
+    "serverless"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "node dev-server.js",
     "test": "node --test"
