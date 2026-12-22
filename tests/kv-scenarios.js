@@ -99,8 +99,11 @@ async function measure(redis, root = path.join(__dirname, "..")) {
     skew += 16 * 60 * 1000;
     out.idle_human_poll = await poll(human.id, SPECTATOR);
 
+    // From one room, not none: an empty lobby skips the room read, so the first room always adds one.
+    const openRoom = () => act(null, { action: "create", white: "ai", black: "ai", visibility: "public", rated: false });
+    await openRoom();
     const before = await cost(() => send(lobby, {}));
-    for (let i = 0; i < 5; i++) await act(null, { action: "create", white: "ai", black: "ai", visibility: "public", rated: false });
+    for (let i = 0; i < 5; i++) await openRoom();
     out.lobby_growth_5_rooms = await cost(() => send(lobby, {})) - before;
   } finally {
     global.fetch = realFetch;
