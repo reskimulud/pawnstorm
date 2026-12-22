@@ -18,8 +18,6 @@ if (configuredUrl && !database) {
 }
 const TTL = 604800; // 7 days
 const LOBBY_TTL = 1800;
-const CLOCK_GRACE_MS = 500;
-const IDLE_FORFEIT_MS = 15 * 60 * 1000;
 
 class StorageError extends Error {
   constructor(message, cause) {
@@ -55,36 +53,22 @@ const getRev = async (id) => {
   const rev = await cmd("GET", `pawnstorm:${id}:rev`);
   return rev === null ? null : Number(rev);
 };
-const getDeadline = async (id) => {
-  const deadline = await cmd("GET", `pawnstorm:${id}:deadline`);
-  return deadline === null ? null : Number(deadline);
-};
-const deadlineFor = (state) => {
-  if (!state.clock?.running) {
-    if (state.status === "playing" && state.idle_started_at) return state.idle_started_at + IDLE_FORFEIT_MS;
-    return null;
-  }
-  const control = state.time_control;
-  if (!control) return null;
-  const turn = state.moves.length % 2 === 0 ? "w" : "b";
-  const remaining = control.move_limit_ms || state.clock[`${turn}_ms`];
-  return state.clock.turn_started_at + remaining + CLOCK_GRACE_MS;
+/* Several rooms in one command, in the order asked; null where a room is gone. */
+const getMany = async (ids) => {
+  if (!ids.length) return [];
+  return (await cmd("MGET", ...ids.map((id) => `pawnstorm:${id}`))).map((row) => JSON.parse(row || "null"));
 };
 const set = (id, state) => cmd(
   "EVAL",
   `redis.call("SET", KEYS[1], ARGV[1], "EX", tonumber(ARGV[3]))
 redis.call("SET", KEYS[2], ARGV[2], "EX", tonumber(ARGV[3]))
-if ARGV[4] ~= "" then redis.call("SET", KEYS[3], ARGV[4], "EX", tonumber(ARGV[3]))
-else redis.call("DEL", KEYS[3]) end
 return 1`,
-  "3",
+  "2",
   `pawnstorm:${id}`,
   `pawnstorm:${id}:rev`,
-  `pawnstorm:${id}:deadline`,
   JSON.stringify(state),
   state.rev || 0,
   state.status === "lobby" ? LOBBY_TTL : TTL,
-  deadlineFor(state) || "",
 );
 const cas = (id, state, expectedRev) => cmd(
   "EVAL",
@@ -94,18 +78,14 @@ local s = cjson.decode(c)
 if (s.rev or 0) ~= tonumber(ARGV[1]) then return 0 end
 redis.call("SET", KEYS[1], ARGV[2], "EX", tonumber(ARGV[3]))
 redis.call("SET", KEYS[2], ARGV[4], "EX", tonumber(ARGV[3]))
-if ARGV[5] ~= "" then redis.call("SET", KEYS[3], ARGV[5], "EX", tonumber(ARGV[3]))
-else redis.call("DEL", KEYS[3]) end
 return 1`,
-  "3",
+  "2",
   `pawnstorm:${id}`,
   `pawnstorm:${id}:rev`,
-  `pawnstorm:${id}:deadline`,
   expectedRev,
   JSON.stringify(state),
   state.status === "lobby" ? LOBBY_TTL : TTL,
   state.rev || 0,
-  deadlineFor(state) || "",
 );
 const lobbyAdd = (id, state) => cmd(
   "EVAL",
@@ -142,13 +122,13 @@ const lobbyOwned = async (ownerKey) => {
   for (let i = 0; i < rows.length; i += 2) entries.push({ id: rows[i], created_at: Number(rows[i + 1]) });
   return entries;
 };
+/* [allowed, seconds to wait]. The wait is looked up only for a refused request. */
 const limit = (key, max, windowSeconds) => cmd(
   "EVAL",
   `local count = redis.call("INCR", KEYS[1])
 if count == 1 then redis.call("EXPIRE", KEYS[1], tonumber(ARGV[2])) end
-local ttl = redis.call("TTL", KEYS[1])
-if count > tonumber(ARGV[1]) then return {0, ttl} end
-return {1, ttl}`,
+if count > tonumber(ARGV[1]) then return {0, redis.call("TTL", KEYS[1])} end
+return {1, 0}`,
   "1",
   key,
   max,
@@ -354,7 +334,7 @@ const leaderboard = async (game) => {
 };
 
 module.exports = {
-  get, getRev, getDeadline, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
+  get, getMany, getRev, set, cas, limit, lobbyAdd, lobbyRemove, lobbyEntries, lobbyOwned,
   registerAgent, agentKeyHash, agentProfile, setAgentProfile, claimDisplayName, releaseDisplayName,
   displayNames, pairEligible, ratingStats, ratingFor, updateRatings, leaderboard,
   recordGame, agentGames, eloSeries, saveReplay, getReplay, replayList,

@@ -17,6 +17,8 @@ const ACTIONS = [
 const MAX_WAIT = 6; // seconds; Vercel's default function limit is 10s
 const MAX_BODY = 8192;
 const POLL_INTERVAL = 1000;
+const MIN_SLEEP = 250; // a wait loop never spins, whatever a deadline says
+const SPECTATOR_POLL_INTERVAL = 2000; // nobody is waiting to move, so half the KV reads
 
 const cors = (res) => {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -230,54 +232,53 @@ function createGameHandler(options = {}) {
 
         if (req.query.replay !== undefined) return await serveReplay(res, id, req.query);
 
-        let rev = await storeImpl.getRev(id);
-        let deadline = await storeImpl.getDeadline(id);
-        let s = null;
-        if (rev === null) {
-          s = await storeImpl.get(id);
-          if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-          rev = s.rev || 0;
-        }
         const readTokens = seatTokensFrom(req);
-        if (since === null && matchesEtag(req.headers["if-none-match"], rev, readTokens)) {
-          res.setHeader("ETag", etag(rev, readTokens));
-          res.statusCode = 304;
-          return res.end();
+        const agent = req.query.agent;
+        const spectator = req.query.spectator === "1" && !agent;
+        if (since === null && req.headers["if-none-match"]) {
+          const known = await storeImpl.getRev(id);
+          if (known !== null && matchesEtag(req.headers["if-none-match"], known, readTokens)) {
+            res.setHeader("ETag", etag(known, readTokens));
+            res.statusCode = 304;
+            return res.end();
+          }
         }
-        let timeout = false;
-        let currentRev = rev;
-        if (deadline !== null) {
-          const clockResult = await mutate(storeImpl, id, (current) => E.resolveLazy(current, now()));
-          s = clockResult.state;
-          timeout = !!clockResult.out.timeout;
-          currentRev = s.rev || currentRev;
-        }
+        // Read the room and settle its clock; nothing is written unless that changed something.
+        const settle = () => mutate(storeImpl, id, (current) => (
+          E.statusOf(current) === "playing" ? E.resolveLazy(current, now()) : { ok: true }
+        ));
+        let settled = await settle();
+        if (!settled.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+        let s = settled.state;
+        let timeout = !!settled.out.timeout;
         const until = now() + wait * 1000;
-        while (!timeout && since !== null && wait > 0 && currentRev <= since && now() < until) {
-          const pollNow = now();
-          const deadlineWait = deadline === null ? POLL_INTERVAL : Math.max(0, deadline - pollNow);
-          const sleepFor = Math.min(POLL_INTERVAL, deadlineWait, Math.max(0, until - now()));
-          await sleepImpl(sleepFor);
-          rev = await storeImpl.getRev(id);
-          if (rev === null) rev = currentRev;
-          if (rev > currentRev) {
-            currentRev = rev;
-            break;
-          }
-          if (deadline !== null && now() >= deadline) {
-            const nextClock = await mutate(storeImpl, id, (current) => E.resolveLazy(current, now()));
-            s = nextClock.state;
-            timeout = !!nextClock.out.timeout;
-            currentRev = s.rev || currentRev;
-            deadline = await storeImpl.getDeadline(id);
+        const waiting = () => !timeout && since !== null && (s.rev || 0) <= since && now() < until;
+        if (waiting()) {
+          /* A finished room changes only on a rematch, so it is checked once, at the end of the wait. The
+           * request is still held: answering at once would make a looping client ask more often. */
+          const interval = E.statusOf(s) === "finished" ? wait * 1000
+            : spectator && !readTokens.length ? SPECTATOR_POLL_INTERVAL
+              : POLL_INTERVAL;
+          let deadline = E.nextDeadline(s);
+          while (waiting()) {
+            const left = until - now();
+            const toDeadline = deadline === null ? left : Math.max(MIN_SLEEP, deadline - now());
+            await sleepImpl(Math.min(interval, left, toDeadline));
+            const latest = await storeImpl.getRev(id);
+            if ((latest !== null && latest > (s.rev || 0)) || (deadline !== null && now() >= deadline)) {
+              settled = await settle();
+              if (!settled.found) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
+              s = settled.state;
+              timeout = !!settled.out.timeout;
+              deadline = E.nextDeadline(s);
+            }
           }
         }
-        if (!s || (since !== null && rev > since)) s = await storeImpl.get(id);
-        if (!s) return json(res, 404, { ok: false, error: "No such game, or it expired (7 days)." });
-        if (s.status === "finished") {
+        // A caller that already holds this revision got it from a request that finalized the game.
+        if (s.status === "finished" && (since === null || (s.rev || 0) > since)) {
           s = await finalizeGame(storeImpl, id, s, now());
-          currentRev = s.rev || currentRev;
         }
+        const rev = s.rev || 0;
 
         if (matchesEtag(req.headers["if-none-match"], rev, readTokens)) {
           res.setHeader("ETag", etag(rev, readTokens));
@@ -285,8 +286,6 @@ function createGameHandler(options = {}) {
           return res.end();
         }
 
-        const agent = req.query.agent;
-        const spectator = req.query.spectator === "1" && !agent;
         const v = E.view(s, { agent, url, now: now(), spectator, seat_tokens: readTokens });
         const game = E.gameOf(s);
         const format = req.query.format;
@@ -304,7 +303,7 @@ function createGameHandler(options = {}) {
         }
         return json(res, 200, {
           ok: true, id,
-          changed: since === null ? true : currentRev > since,
+          changed: since === null ? true : rev > since,
           timeout,
           idle_forfeit: !!s.idle_forfeit,
           ...v,

@@ -193,10 +193,16 @@ function resolveLazy(s, now) {
   return resolveIdle(s, now);
 }
 
-function nextDeadline(s, now) {
+/* When resolveLazy will next end this game by itself (a flag falling or an idle agent), in ms, or
+ * null when only a move can change it. */
+function nextDeadline(s) {
   if (statusOf(s) !== "playing") return null;
   const turn = gameOf(s).turn(build(s));
-  if (s.clock?.running) return now + clockRemaining(s, turn, now);
+  if (s.clock?.running) {
+    const control = normalizeTimeControl(s.time_control);
+    if (!control) return null;
+    return s.clock.turn_started_at + CLOCK_GRACE_MS + (control.move_limit_ms || s.clock[`${turn}_ms`]);
+  }
   if (s.idle_started_at && s.seats[turn].type === "ai") {
     return s.idle_started_at + IDLE_FORFEIT_MS;
   }

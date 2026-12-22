@@ -1629,7 +1629,7 @@ test("rated pair farming is capped at five games per 24 hours", async () => {
   assert.equal(await store.pairEligible("pawnstorm:pair:test", "game-5", now), 0);
 });
 
-test("long-poll reads only revision keys until a change arrives", async () => {
+test("long-poll loads the room once, then reads only its revision until a change arrives", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({
     store,
@@ -1642,7 +1642,7 @@ test("long-poll reads only revision keys until a change arrives", async () => {
     },
   });
   await store.set("abcdef12", E.create("human", "ai"));
-  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
+  store.calls = { get: 0, getRev: 0, cas: 0, limit: 0 };
 
   const result = await call(handler, {
     method: "GET",
@@ -1651,22 +1651,95 @@ test("long-poll reads only revision keys until a change arrives", async () => {
   assert.equal(result.statusCode, 200);
   assert.equal(result.json.changed, true);
   assert.equal(result.json.rev, 1);
-  assert.equal(store.calls.getRev, 2);
-  assert.equal(store.calls.get, 1);
+  assert.equal(store.calls.getRev, 1);
+  assert.equal(store.calls.get, 2, "once to start, once for the change");
+  assert.equal(store.calls.cas, 0, "a poll that settles nothing writes nothing");
+});
+
+/* A GET handler on simulated time: sleeping is instant and is recorded. */
+function pollingHandler(store, start) {
+  const clock = { now: start, sleeps: [] };
+  const handler = createGameHandler({
+    store,
+    waitUntil: () => {},
+    now: () => clock.now,
+    sleep: async (ms) => { clock.sleeps.push(ms); clock.now += ms; },
+  });
+  return { handler, clock };
+}
+
+test("a poll never spins when a person thinks past the idle limit", async () => {
+  const store = new MemoryStore();
+  const state = playingState("human", "ai");
+  state.idle_started_at = 1000;
+  await store.set("abcdef12", state);
+  const { handler, clock } = pollingHandler(store, 1000 + 16 * 60 * 1000);
+  const result = await call(handler, { method: "GET", query: { g: "abcdef12", since: "0", wait: "6" } });
+  assert.equal(result.json.changed, false);
+  assert.equal(result.json.game_over, false, "a person does not forfeit by thinking");
+  assert.deepEqual(clock.sleeps, [1000, 1000, 1000, 1000, 1000, 1000]);
+  assert.equal(store.calls.cas, 0);
+});
+
+test("a poll ends an idle agent's game at the idle limit", async () => {
+  const store = new MemoryStore();
+  const state = playingState("ai", "human");
+  state.idle_started_at = 1000;
+  await store.set("abcdef12", state);
+  const { handler, clock } = pollingHandler(store, 1000 + 15 * 60 * 1000 - 1500);
+  const result = await call(handler, { method: "GET", query: { g: "abcdef12", since: "0", wait: "6" } });
+  assert.equal(result.json.idle_forfeit, true);
+  assert.equal(result.json.changed, true);
+  assert.deepEqual(clock.sleeps, [1000, 500]);
+});
+
+test("the clock deadline follows the seat to move, not the number of moves", () => {
+  const s = E.create("ai", "ai", { game_type: "congklak", time_control: { base_ms: 60000, inc_ms: 0 }, now: 1000 });
+  s.status = "playing";
+  s.clock = { w_ms: 50000, b_ms: 2000, turn_started_at: 1000, running: true };
+  // A first sowing that ends in the store keeps the turn, so one move is stored and "w" moves again.
+  const game = getGame("congklak");
+  const pos = game.replay([], s.setup);
+  const again = game.moveNames(pos).find((name) => game.turn(game.replay([name], s.setup)) === "w");
+  assert.ok(again, "congklak has an opening move that keeps the turn");
+  s.moves = [again];
+  assert.equal(E.nextDeadline(s), 1000 + 500 + 50000);
+});
+
+test("spectators are checked less often than players, and a finished room once per wait", async () => {
+  const store = new MemoryStore();
+  await store.set("abcdef12", playingState("human", "ai"));
+  const { handler, clock } = pollingHandler(store, 5000);
+  const poll = async (query, headers) => {
+    clock.sleeps = [];
+    await call(handler, { method: "GET", query: { g: "abcdef12", since: String((await store.get("abcdef12")).rev), wait: "6", ...query }, headers });
+    return clock.sleeps;
+  };
+  await poll({ agent: "someone" }); // starts the idle timer, which is itself a change
+  const second = [1000, 1000, 1000, 1000, 1000, 1000];
+  assert.deepEqual(await poll({ agent: "someone" }), second);
+  assert.deepEqual(await poll({ spectator: "1" }, { "x-seat-token": "a".repeat(32) }), second, "the play page holds a seat");
+  assert.deepEqual(await poll({ spectator: "1" }), [2000, 2000, 2000]);
+
+  const done = await store.get("abcdef12");
+  done.status = "finished";
+  done.resigned = "w";
+  await store.set("abcdef12", done);
+  assert.deepEqual(await poll({ agent: "someone" }), [6000]);
 });
 
 test("GET supports ETag and returns 304 without loading state", async () => {
   const store = new MemoryStore();
   const handler = createGameHandler({ store, waitUntil: () => {} });
   const created = await createGame(handler);
-  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
+  store.calls = { get: 0, getRev: 0, cas: 0, limit: 0 };
 
   const first = await call(handler, { method: "GET", query: { g: created.id } });
   assert.equal(first.statusCode, 200);
   assert.equal(first.headers.etag, '"0"');
   assert.equal(store.calls.get, 1);
 
-  store.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
+  store.calls = { get: 0, getRev: 0, cas: 0, limit: 0 };
   const notModified = await call(handler, {
     method: "GET",
     query: { g: created.id },
