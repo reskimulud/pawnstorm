@@ -51,6 +51,9 @@ body{margin:0;min-height:100vh;min-height:100dvh;background:radial-gradient(1100
 .sound-toggle{width:43px;min-height:43px;padding:0;border-color:var(--line);border-radius:999px;background:var(--panel);color:var(--ink)}
 .sound-toggle .icon{width:19px;height:19px}
 .sound-toggle[aria-pressed="false"]{color:var(--mute)}
+.sound-hint{display:none}
+.sound-toggle.blocked:has(.sound-hint){width:auto;padding:0 14px 0 12px;border-color:var(--brass);color:var(--ink)}
+.sound-toggle.blocked .sound-hint{display:inline}
 .sound-toggle[aria-pressed="true"] .sound-off,.sound-toggle[aria-pressed="false"] .sound-on{display:none}
 
 main{width:100%;max-width:1080px;margin:0 auto;padding:20px;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:20px;align-items:start}
