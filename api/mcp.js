@@ -131,8 +131,9 @@ function tools(ctx) {
       async run() {
         const entries = await ctx.store.lobbyEntries();
         const games = [];
-        for (const entry of entries) {
-          const s = await ctx.store.get(entry.id);
+        const states = await ctx.store.getMany(entries.map((entry) => entry.id));
+        for (const [i, entry] of entries.entries()) {
+          const s = states[i];
           if (!s || s.status !== "lobby" || s.visibility !== "public" || Date.now() - s.created_at > 30 * 60 * 1000) {
             await ctx.store.lobbyRemove(entry.id, s?.owner_key || "");
             continue;
@@ -176,6 +177,7 @@ function tools(ctx) {
         }
         const sinceRev = since === undefined || since === null ? null : since;
         const waitS = Math.min(Math.max(Number(wait) || 0, 0), MAX_WAIT);
+        let state = null;
         if (sinceRev !== null && waitS > 0) {
           await checkRateLimit(ctx.store, {
             ip: ctx.ip,
@@ -185,14 +187,20 @@ function tools(ctx) {
             windowSeconds: 60,
           });
           const until = ctx.now() + waitS * 1000;
-          let rev = await ctx.store.getRev(game);
+          state = await load(ctx.store, game);
+          // A finished room changes only on a rematch: one check, at the end of the wait.
+          const interval = E.statusOf(state) === "finished" ? waitS * 1000 : POLL_INTERVAL;
+          let rev = state.rev || 0;
           while (rev !== null && rev <= sinceRev && ctx.now() < until) {
-            await ctx.sleep(Math.min(POLL_INTERVAL, Math.max(0, until - ctx.now())));
+            await ctx.sleep(Math.min(interval, Math.max(0, until - ctx.now())));
             rev = await ctx.store.getRev(game);
           }
+          if (rev !== (state.rev || 0)) state = null;
         }
-        const state = await load(ctx.store, game);
-        const finalState = await finalize(ctx, game, state);
+        state ||= await load(ctx.store, game);
+        // A caller that already holds this revision got it from a request that finalized the game.
+        const known = sinceRev !== null && (state.rev || 0) <= sinceRev;
+        const finalState = known ? state : await finalize(ctx, game, state);
         const view = E.view(finalState, { agent, url: ctx.url(game), seat_tokens: [seat_token] });
         return { ok: true, ...view, changed: sinceRev === null || view.rev > sinceRev };
       },

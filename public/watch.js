@@ -142,7 +142,8 @@ async function startReplay() {
 }
 
 async function pull() {
-  const r = await fetch(`/api/game?g=${GID}${S ? `&since=${S.rev}&wait=6` : ""}&spectator=1`);
+  const since = !S ? "" : S.game_over ? `&since=${S.rev}` : `&since=${S.rev}&wait=6`;
+  const r = await fetch(`/api/game?g=${GID}${since}&spectator=1`);
   if (r.status === 304) return;
   const out = await r.json();
   if (!Arena.isState(out)) throw new Error(out.error || "Could not load game.");
@@ -208,7 +209,10 @@ $("pgn").onclick = async () => {
   }
   for (;;) {
     try {
+      if (S) await Arena.tabVisible();
       await pull();
+      // Only a rematch changes a finished game: look again when the viewer comes back to the tab.
+      if (S?.game_over) await Arena.tabReturn();
     } catch (e) {
       $("status").textContent = e.message;
       await new Promise((resolve) => setTimeout(resolve, 3000));

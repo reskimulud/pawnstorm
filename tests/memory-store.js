@@ -7,7 +7,7 @@ const REPLAYS_KEPT = 200;
 class MemoryStore {
   constructor() {
     this.values = new Map();
-    this.calls = { get: 0, getRev: 0, getDeadline: 0, limit: 0 };
+    this.calls = { get: 0, getRev: 0, cas: 0, limit: 0 };
   }
 
   ready() {
@@ -26,32 +26,23 @@ class MemoryStore {
     return value === undefined ? null : Number(value);
   }
 
-  async getDeadline(id) {
-    this.calls.getDeadline++;
-    const value = this.values.get(`pawnstorm:${id}:deadline`);
-    return value === undefined ? null : Number(value);
+  async getMany(ids) {
+    return ids.map((id) => {
+      const value = this.values.get(String(id));
+      return value ? JSON.parse(JSON.stringify(value)) : null;
+    });
   }
 
   async set(id, state) {
     this.values.set(String(id), JSON.parse(JSON.stringify(state)));
     this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
-    const deadline = state.clock?.running
-      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
-      : null;
-    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
-    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
   }
 
   async cas(id, state, expectedRev) {
+    this.calls.cas++;
     const current = this.values.get(String(id));
     if (!current || (current.rev || 0) !== expectedRev) return false;
-    this.values.set(String(id), JSON.parse(JSON.stringify(state)));
-    this.values.set(`pawnstorm:${id}:rev`, state.rev || 0);
-    const deadline = state.clock?.running
-      ? state.clock.turn_started_at + (state.time_control.move_limit_ms || state.clock[`${state.moves.length % 2 === 0 ? "w" : "b"}_ms`]) + 500
-      : null;
-    if (deadline === null) this.values.delete(`pawnstorm:${id}:deadline`);
-    else this.values.set(`pawnstorm:${id}:deadline`, deadline);
+    await this.set(id, state);
     return true;
   }
 

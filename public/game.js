@@ -117,13 +117,20 @@ async function post(body, spectator = true) {
 /* Cheap fingerprint: rerender only when the game actually moved or seats changed. */
 const sig = (s) => s && [s.rev, s.status, s.ply, s.game_over, s.result, s.turn, s.seats.w.type, s.seats.w.agent, s.seats.w.ready, s.seats.w.open, s.seats.b.type, s.seats.b.agent, s.seats.b.ready, s.seats.b.open, JSON.stringify(s.hole_cards || null)].join("|");
 
+/* A finished game changes only on a rematch, so it is checked now and then instead of long-polled. */
+const FINISHED_POLL_MS = 15000;
+let nextFinishedPull = 0;
+document.addEventListener("visibilitychange", () => { nextFinishedPull = 0; });
+
 async function pull() {
   if (!GID || busy) return;
+  nextFinishedPull = Date.now() + FINISHED_POLL_MS;
   const v = version;
   try {
     const headers = readHeaders();
     if (gameEtag) headers["If-None-Match"] = gameEtag;
-    const r = await fetch(`/api/game?g=${GID}${S ? `&since=${S.rev}&wait=6` : ""}&spectator=1`, { headers });
+    const since = !S ? "" : S.game_over ? `&since=${S.rev}` : `&since=${S.rev}&wait=6`;
+    const r = await fetch(`/api/game?g=${GID}${since}&spectator=1`, { headers });
     if (r.status === 304) return;
     const nextEtag = r.headers.get("ETag");
     if (nextEtag) gameEtag = nextEtag;
@@ -391,7 +398,8 @@ if (GID) $("watch-link").href = `watch.html?g=${GID}`;
   $("mcp").textContent = registerWebMCP() ? "WebMCP tools are live." : "Tools are on the HTTP API; WebMCP is not detected here.";
   setInterval(() => Arena.renderClocks(S, clockAnchor), 250);
   for (;;) {
-    if (document.hidden || busy || !GID) await new Promise((r) => setTimeout(r, 300));
+    const resting = S?.game_over && Date.now() < nextFinishedPull;
+    if (document.hidden || busy || !GID || resting) await new Promise((r) => setTimeout(r, 300));
     else await pull();
   }
 })();

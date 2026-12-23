@@ -36,12 +36,13 @@ function createLobbyHandler(options = {}) {
     try {
       const entries = await storeImpl.lobbyEntries();
       const games = [];
-      for (const entry of entries) {
+      const states = await storeImpl.getMany(entries.map((entry) => entry.id));
+      for (const [i, entry] of entries.entries()) {
         if (!validGameId(entry.id)) {
           await storeImpl.lobbyRemove(entry.id, "");
           continue;
         }
-        const state = await storeImpl.get(entry.id);
+        const state = states[i];
         const status = state ? state.status || "playing" : null;
         const openSeats = status === "lobby"
           ? ["w", "b"].filter((color) => seatOpen(state.seats[color]))

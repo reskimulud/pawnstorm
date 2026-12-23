@@ -179,8 +179,21 @@
     return ok;
   }
 
+  /* Resolves the next time this tab comes to the front. */
+  const tabReturn = () => new Promise((resolve) => {
+    const check = () => {
+      if (document.hidden) return;
+      document.removeEventListener("visibilitychange", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+  });
+  /* Resolves at once in a visible tab, so a hidden one stops polling. */
+  const tabVisible = () => (document.hidden ? tabReturn() : Promise.resolve());
+
   window.Arena = {
     $, registerGame, gameFor, isState, seatName, formatClock,
     renderClocks, renderPlayers, renderMoves, placeSeats, fitBoard, copyText, mountBoard,
+    tabReturn, tabVisible,
   };
 })();
