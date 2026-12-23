@@ -71,6 +71,15 @@
     ol.replaceChildren(...items);
   }
 
+  /* A disc falls to the row its column had reached when it was dropped. */
+  function sounds(prev, next) {
+    const first = Math.max(prev.ply, next.ply - 2);
+    return next.history.slice(first).map((column, i) => {
+      const below = next.history.slice(0, first + i).filter((c) => c === column).length;
+      return ["drop", i * 0.55, ROWS - below];
+    });
+  }
+
   Arena.registerGame({
     id: "connect-four",
     name: "Connect Four",
@@ -80,5 +89,6 @@
     seatIcon,
     renderHistory,
     turnNote: () => "dropping a disc",
+    sounds,
   });
 })();

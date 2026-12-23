@@ -22,6 +22,8 @@ intent and current state, not a certification: no formal audit has been run yet.
   addition to color. Disabled controls are shown as disabled and cannot be activated.
 - **Motion.** `prefers-reduced-motion: reduce` turns off transitions, animations and smooth
   scrolling.
+- **Sound.** Sound effects only repeat what the board, status line and move log already show. The
+  speaker button in the app bar turns them off, and the browser remembers the choice.
 - **Touch targets.** Under `@media (pointer:coarse)`, buttons, nav links, radio cards and segmented
   controls get a minimum 44px height.
 - **Game surfaces.** Poker cards have text alternatives ("face-down card", "Ace of spades"), and

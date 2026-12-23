@@ -90,6 +90,14 @@
     ol.replaceChildren(...items);
   }
 
+  function sounds(prev, next) {
+    const first = Math.max(prev.ply, next.ply - 2);
+    const cues = next.history.slice(first).map((_, i) => [(first + i) % 2 ? "markO" : "markX", i * 0.45]);
+    const won = (S) => S.small_winners.filter(Boolean).length;
+    if (won(next) > won(prev)) cues.push(["line", cues.length * 0.45 - 0.15]);
+    return cues;
+  }
+
   Arena.registerGame({
     id: "ultimate-tic-tac-toe",
     name: "Ultimate Tic-Tac-Toe",
@@ -99,5 +107,6 @@
     seatIcon,
     renderHistory,
     turnNote: (S) => (S.active_board == null ? "choose any open board" : `board ${S.active_board}`),
+    sounds,
   });
 })();

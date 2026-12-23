@@ -246,6 +246,35 @@
     if (nearEnd) ol.scrollTop = ol.scrollHeight;
   }
 
+  const ACTION_CUE = { fold: "fold", check: "knock", call: "chips", bet: "chips", raise: "chips" };
+
+  /* In table order: the actions, the community cards, the pot, the next deal, and what a bot already
+   * did in the new hand. */
+  function sounds(prev, next) {
+    const cues = [];
+    let at = 0;
+    const add = (cue, length) => {
+      cues.push([cue, at]);
+      at += length;
+    };
+    // History entries read "P1 raise 40".
+    const act = (entries) => entries.forEach((entry) => add(ACTION_CUE[entry.split(" ")[1]], 0.35));
+    const played = next.history.slice(prev.ply);
+    const ended = (S) => S.last_hand?.hand || 0;
+    const handOver = ended(next) > ended(prev);
+    const inNewHand = handOver ? next.hand_log.filter((e) => e.type === "action").length : 0;
+    const split = Math.max(0, played.length - inNewHand);
+    act(played.slice(0, split).slice(-3));
+    const board = handOver ? next.last_hand.board : next.board;
+    for (let i = prev.board.length; i < board.length; i++) add("card", 0.13);
+    if (!handOver) return cues;
+    at += 0.15;
+    add("pot", 0.6);
+    if (next.street !== "over") for (let i = 0; i < 4; i++) add("card", 0.11);
+    act(played.slice(split));
+    return cues;
+  }
+
   Arena.registerGame({
     id: "poker",
     name: "Poker",
@@ -256,5 +285,6 @@
     renderSeatExtra,
     renderHistory,
     turnNote,
+    sounds,
   });
 })();

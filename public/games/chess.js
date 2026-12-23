@@ -234,6 +234,17 @@
     };
   }
 
+  /* The last two moves at most: yours and a bot's reply. */
+  function sounds(prev, next) {
+    return next.history.slice(prev.ply).slice(-2).flatMap((san, i) => {
+      const at = i * 0.45;
+      const cues = [[san.startsWith("O-O") ? "castle" : san.includes("x") ? "capture" : "move", at]];
+      if (san.includes("=")) cues.push(["promote", at + 0.1]);
+      if (/[+#]/.test(san)) cues.push(["check", at + 0.14]);
+      return cues;
+    });
+  }
+
   Arena.registerGame({
     id: "chess",
     name: "Chess",
@@ -243,5 +254,6 @@
     seatIcon,
     renderSeatExtra: renderCaptured,
     turnNote: (S) => (S.in_check ? "in check" : ""),
+    sounds,
   });
 })();

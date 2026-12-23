@@ -51,3 +51,4 @@ jobs:
           node --check public/watch.js
           node --check public/leaderboard.js
           node --check public/site.js
+          node --check public/sound.js
