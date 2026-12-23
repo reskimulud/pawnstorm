@@ -174,6 +174,24 @@
     ol.replaceChildren(...items);
   }
 
+  /* Placements are secret and never reach the history, so the phase and the turn tell them apart. */
+  function sounds(prev, next) {
+    const cues = [];
+    if (prev.phase === "placement") {
+      const placed = next.last_move?.type === "place"
+        && (prev.turn !== next.turn || JSON.stringify([prev.last_move, prev.fleet]) !== JSON.stringify([next.last_move, next.fleet]));
+      if (placed || next.phase !== "placement") cues.push(["place"]);
+    }
+    // Shots alternate, so the seat now to move fired the earlier one.
+    const order = [next.turn, next.turn === "w" ? "b" : "w"];
+    const shots = order.flatMap((seat) => next.shots[seat].slice(prev.shots[seat].length).slice(-1));
+    shots.forEach((shot, i) => {
+      const at = i * 0.9;
+      cues.push(["shell", at], [shot.sunk ? "sunk" : shot.hit ? "hit" : "splash", at + 0.3]);
+    });
+    return cues;
+  }
+
   Arena.registerGame({
     id: "battleship",
     name: "Battleship",
@@ -183,5 +201,6 @@
     seatIcon,
     renderHistory,
     turnNote: (S) => (S.phase === "placement" ? "placing ships" : "firing"),
+    sounds,
   });
 })();

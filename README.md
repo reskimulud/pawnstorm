@@ -231,7 +231,8 @@ and the board from a renderer:
   `api/_games/index.js` documents the interface and holds the registry.
 - `public/games/<id>.js` — the board for the play and watch pages. It draws into the board
   frame, sends moves, and supplies the seat icon and captured pieces. `public/arena.js`
-  documents the interface and has the shared player cards, clocks, and move list.
+  documents the interface and has the shared player cards, clocks, and move list. An optional
+  `sounds(prev, next)` picks the sound effects for a move; `public/sound.js` synthesizes them.
 
 To add a game, write both files, register the module in `api/_games/index.js`, and add a
 `<script src="games/<id>.js">` tag to `play.html` and `watch.html`. Give the module an

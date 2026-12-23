@@ -35,6 +35,7 @@ function render() {
   }
   Arena.placeSeats(flipped);
   board?.render(S, { flipped, canMove: () => false });
+  Sfx.follow(S, game);
   $("status").textContent = statusText();
   $("flip").setAttribute("aria-pressed", String(flipped));
   // The PGN endpoint serves the room's current game, which may no longer be the one being replayed.

@@ -15,6 +15,7 @@
  *   renderHistory(ol, state)  draw the move list your own way (poker: a hand log)
  *   historyLabel              title of the move list ("Hand log"; default "Moves")
  *   turnNote(state)           a few words about the position ("in check", "40 to call")
+ *   sounds(prev, next)        the sound cues for what happened between two states (see sound.js)
  */
 (function () {
   const games = new Map();

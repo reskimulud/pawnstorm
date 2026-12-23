@@ -108,6 +108,7 @@ async function post(body, spectator = true) {
     if (out.owner_token) localStorage.setItem(`pawnstorm:owner:${GID}`, out.owner_token);
     if (Arena.isState(out)) version++;
     if (payload.action === "move" && out.ok) $("comment").value = "";
+    if (payload.action === "move" && out.error) Sfx.play([["error"]]);
     return show(out);
   } catch (e) {
     return show({ error: "Server unreachable: " + e.message });
@@ -258,6 +259,7 @@ function render() {
   board?.render(S, { flipped, canMove: mine });
 
   $("status").textContent = flashText || status();
+  Sfx.follow(S, game, { mine });
   Arena.renderClocks(S, clockAnchor);
   Arena.renderPlayers(S, game, describeSeat);
   Arena.fitBoard();

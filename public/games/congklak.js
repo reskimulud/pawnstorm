@@ -91,6 +91,21 @@
     ol.replaceChildren(...items);
   }
 
+  /* The view describes only the last sow. When a bot answered in the same update, a short sow stands
+   * in for the moves before it. */
+  function sounds(prev, next) {
+    if (next.ply <= prev.ply || !next.last_move) return [];
+    const at = next.ply - prev.ply > 1 ? 0.6 : 0;
+    const seeds = Math.min(next.last_move.seeds, 16);
+    const end = at + seeds * Sfx.SEED_GAP;
+    const cues = at ? [["sow", 0, 5], ["sow", at, seeds]] : [["sow", 0, seeds]];
+    // Passing a store drops one seed in it; a bigger gain is a capture or the final sweep.
+    const gain = next.stores.w + next.stores.b - prev.stores.w - prev.stores.b;
+    if (gain > 2) cues.push(["scoop", end]);
+    else if (gain > 0) cues.push(["store", end]);
+    return cues;
+  }
+
   Arena.registerGame({
     id: "congklak",
     name: "Congklak",
@@ -99,5 +114,6 @@
     createBoard,
     seatIcon,
     renderHistory,
+    sounds,
   });
 })();
