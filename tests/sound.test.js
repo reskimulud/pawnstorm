@@ -11,6 +11,7 @@ const IDS = ["chess", "poker", "ultimate-tic-tac-toe", "battleship", "connect-fo
 /* Load sound.js and the board renderers the way the play page does, without a DOM. */
 const renderers = new Map();
 const context = {
+  setTimeout: () => 0,
   document: { getElementById: () => null, addEventListener: () => {} },
   localStorage: { getItem: () => null, setItem: () => {} },
   Arena: {

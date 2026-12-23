@@ -157,11 +157,13 @@
 
   /* ---------- Playback ---------- */
 
-  /* Browsers keep audio off until the visitor interacts with the page, so it starts there. */
+  /* Browsers may keep audio off until the visitor interacts with the page, so this runs on load and
+   * again on every interaction until the audio is running. */
   function unlock() {
     if (!enabled || !AudioCtx) return;
     if (!ctx) {
       ctx = new AudioCtx();
+      ctx.onstatechange = () => sync();
       out = ctx.createGain();
       out.gain.value = VOLUME;
       const limiter = ctx.createDynamicsCompressor();
@@ -173,7 +175,10 @@
     if (ctx.state !== "running") ctx.resume().catch(() => {});
   }
   for (const type of ["pointerdown", "pointerup", "keydown", "click"]) {
-    document.addEventListener(type, unlock, { capture: true, passive: true });
+    // The sound button handles its own press: unlocking first would make that press a "turn off".
+    document.addEventListener(type, (e) => {
+      if (!e.target.closest?.("#sound")) unlock();
+    }, { capture: true, passive: true });
   }
 
   /* Dropped, not queued, while audio is off or locked: a late sound would match nothing on screen. */
@@ -230,24 +235,37 @@
 
   /* ---------- The on/off button in the app bar ---------- */
 
+  /* It shows what can be heard, not just the setting: while the browser still blocks audio it reads
+   * as off, and pressing it turns sound on. */
   const button = document.getElementById("sound");
+  const audible = () => enabled && ctx?.state === "running";
   function sync() {
-    button.setAttribute("aria-pressed", String(enabled));
-    button.title = enabled ? "Sound is on" : "Sound is off";
+    if (!button) return;
+    const on = audible();
+    button.setAttribute("aria-pressed", String(on));
+    button.classList.toggle("blocked", enabled && !on);
+    button.title = on ? "Sound is on" : enabled ? "Your browser is blocking sound. Click to turn it on." : "Sound is off";
   }
   if (button) {
-    sync();
     button.hidden = !AudioCtx;
     button.addEventListener("click", async () => {
-      enabled = !enabled;
+      enabled = !audible();
       try { localStorage.setItem(KEY, enabled ? "on" : "off"); } catch (e) {}
+      if (enabled) {
+        unlock();
+        await ctx?.resume().catch(() => {});
+        play([["notify"]]);
+      } else {
+        await ctx?.suspend();
+      }
       sync();
-      if (!enabled) return ctx?.suspend();
-      unlock();
-      await ctx?.resume().catch(() => {});
-      play([["notify"]]);
     });
   }
+
+  // Many browsers allow audio right away on a site the visitor already uses, so try before any click.
+  unlock();
+  // A context that is allowed needs a moment to start; do not flash the blocked state meanwhile.
+  setTimeout(sync, 400);
 
   window.Sfx = { follow, play, cuesFor, CUES, SEED_GAP };
 })();
